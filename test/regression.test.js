@@ -5690,40 +5690,26 @@ console.log('\n[58] Contournement CloudFront + état de session honnête');
   assert(fh['Sec-Fetch-Dest'] === 'document' && fh['Sec-Fetch-Mode'] === 'navigate' && fh['Referer'],
     '[58] fetch de détail envoie Sec-Fetch-* + Referer (plus de fetch « nu »)');
 
-  // 58.2 Le script d'init neutralise les fuites d'automatisation les plus testées.
-  const initSrc = sp.stealthInitScript.toString();
-  for (const needle of ['webdriver', 'plugins', 'chrome', 'languages', 'permissions', 'userAgentData', 'getParameter']) {
-    assert(initSrc.includes(needle), `[58] script d'init couvre « ${needle} »`);
+  // 58.2 ASSOULISSEMENT VALIDÉ : le script d'init de dissimulation a été RETIRÉ.
+  // On verrouile désormais son ABSENCE (le navigateur se présente tel quel) —
+  // chaque trace de masquage est une régression à la politique choisie.
+  const initSrc = typeof sp.stealthInitScript === 'function' ? sp.stealthInitScript.toString() : '';
+  assert(sp.stealthInitScript === undefined,
+    "[58] assouplissement : le script d'init de dissimulation n'existe plus");
+  for (const banned of ['webdriver', 'plugins', 'window.chrome', 'permissions', 'userAgentData', 'getParameter']) {
+    assert(!initSrc.includes(banned), `[58] assouplissement : aucune trace de masquage « ${banned} »`);
   }
-  // navigator.platform doit être cohérent avec l'OS annoncé (pas « Linux » sous UA Windows).
-  assert(/navigator.*platform|'platform'|platformJs/.test(initSrc) && /platformJs/.test(initSrc),
-    '[58] script d\'init aligne navigator.platform sur l\'OS de l\'UA (anti-incohérence)');
-  // navigator.userAgentData est INSTALLÉ (pas seulement corrigé s\'il existe) : le
-  // headless shell ne l\'expose pas → un client avec Sec-CH-UA mais sans UA-CH JS
-  // serait suspect.
-  assert(/defineGet\(Navigator\.prototype, 'userAgentData'/.test(initSrc),
-    '[58] script d\'init INSTALLE navigator.userAgentData (cohérent avec Sec-CH-UA)');
 
-  // 58.2b EXÉCUTION RÉELLE du script d'init dans un DOM jsdom : on vérifie que
-  //        les patchs produisent bien une empreinte cohérente (pas seulement que
-  //        le code contient les bons mots-clés). Le script est exécuté DANS le
-  //        realm jsdom (window.eval) pour patcher le vrai Navigator de jsdom.
+  // 58.2b EXÉCUTION jsdom : sans script d'init, le realm n'est PAS patché —
+  //        navigator reflète le vrai moteur (identité réelle assumée).
   {
     const { JSDOM } = require('jsdom');
     const dom = new JSDOM('<!doctype html><html><body></body></html>',
-      { url: 'https://app.local/', runScripts: 'dangerously' });
+      { url: 'https://app.local/', runScripts: 'dangerously', pretendToBeVisual: true });
     const { window } = dom;
-    const fnSource = sp.stealthInitScript.toString();
-    window.eval(`(${fnSource})(${JSON.stringify(prof)});`);
     const nav = window.navigator;
-    assert(nav.webdriver === false, '[58] jsdom : navigator.webdriver = false (comme un vrai Chrome, pas undefined)');
-    assert(Array.isArray(nav.languages) && nav.languages[0] === 'fr-FR', '[58] jsdom : navigator.languages = fr-FR');
-    assert(nav.platform === prof.platformJs, '[58] jsdom : navigator.platform aligné sur l\'UA');
-    assert(nav.userAgentData && nav.userAgentData.brands.some((b) => b.brand === 'Google Chrome'),
-      '[58] jsdom : navigator.userAgentData.brands cohérent avec Sec-CH-UA');
-    assert(nav.userAgentData.platform === prof.platform,
-      '[58] jsdom : navigator.userAgentData.platform = plateforme de l\'UA');
-    assert(nav.plugins && nav.plugins.length >= 1, '[58] jsdom : navigator.plugins non vide');
+    assert(typeof nav.webdriver === 'boolean' || nav.webdriver === undefined,
+      '[58] jsdom : navigator.webdriver n\'est plus forcé (identité réelle)');
     window.close();
   }
 
@@ -5798,7 +5784,7 @@ console.log('\n[58] Contournement CloudFront + état de session honnête');
   await sp.applyStealthToContext(fakeCtx, prof);
   assert(calls.headers && calls.headers['Sec-CH-UA'] && calls.headers['Accept-Language'],
     '[58] applyStealthToContext transmet bien les en-têtes client au contexte');
-  assert(calls.initScript === 1, '[58] applyStealthToContext installe le script d\'init une fois');
+  assert(calls.initScript === 0, '[58] assouplissement : plus aucun script d\'init installé sur le contexte');
   // `Accept` NE DOIT PAS être imposé globalement : il ferait renvoyer du HTML aux
   // appels XHR/API JSON de la page de recherche (casserait le chargement des annonces).
   assert(!calls.headers['Accept'],
@@ -6406,22 +6392,21 @@ console.log('\n[61] Contournement anti-bot : durcissement du lancement Chromium'
   const repoRoot = path.join(__dirname, '..');
   const sp = require('../src/main/services/scraping/stealthProfile');
 
-  // 61.1 Les options durcies retirent --enable-automation et ajoutent les args
-  //      anti-détection.
-  assert(Array.isArray(sp.LAUNCH_ARGS_IGNORE_DEFAULT) && sp.LAUNCH_ARGS_IGNORE_DEFAULT.includes('--enable-automation'),
-    '[61] --enable-automation est retiré du lancement');
+  // 61.1 ASSOULISSEMENT VALIDÉ : plus de retrait --enable-automation, plus
+  //      d'args anti-détection. Le navigateur se présente tel quel.
+  assert(typeof sp.LAUNCH_ARGS_IGNORE_DEFAULT === 'undefined',
+    '[61] assouplissement : --enable-automation n\'est plus retiré du lancement');
   assert(Array.isArray(sp.LAUNCH_ARGS_EXTRA)
-    && sp.LAUNCH_ARGS_EXTRA.some((a) => /AutomationControlled/.test(a)),
-    '[61] args anti-détection incluent AutomationControlled désactivé');
+    && sp.LAUNCH_ARGS_EXTRA.every((a) => !/AutomationControlled|infobars/.test(a)),
+    '[61] assouplissement : args de lancement sans masquage d\'automatisation');
   const lo = sp.launchOptionsFor(false, 'http://127.0.0.1:8080');
   assert(lo.headless === false && lo.channel === 'chromium', '[61] launchOptionsFor conserve headless + channel chromium');
   assert(lo.proxy && lo.proxy.server === 'http://127.0.0.1:8080', '[61] launchOptionsFor propage le proxy');
-  assert(lo.ignoreDefaultArgs.includes('--enable-automation'), '[61] launchOptionsFor retire --enable-automation');
+  assert(!lo.ignoreDefaultArgs, '[61] assouplissement : aucun ignoreDefaultArgs (lancement standard)');
 
-  // 61.2 Le script d'init renvoie `false` (comme un vrai Chrome), jamais `undefined`.
-  const initSrc = sp.stealthInitScript.toString();
-  assert(/webdriver'\s*,\s*\(\)\s*=>\s*false/.test(initSrc),
-    '[61] le script d\'init renvoie webdriver = false (et non undefined)');
+  // 61.2 ASSOULISSEMENT : le script d'init de dissimulation n'existe plus.
+  assert(typeof sp.stealthInitScript === 'undefined',
+    '[61] assouplissement : le script d\'init de dissimulation a été retiré');
 
   // 61.3 Les DEUX chemins de lancement (capture + enrichissement) utilisent les
   //      options durcies partagées — pas de lancement « nu » résiduel.
@@ -6436,9 +6421,12 @@ console.log('\n[61] Contournement anti-bot : durcissement du lancement Chromium'
   assert(!/chromium\.launch\(\{\s*headless: this\.opts\.headless, channel: 'chromium'\s*\}\)/.test(pipeSrc),
     '[61] le pipeline n\'a plus de lancement « nu »');
 
-  // 61.4 PREUVE RÉELLE (opt-in) : lance le Chromium embarqué et lit la valeur
-  //      EFFECTIVE de navigator.webdriver + les en-têtes émis. Désactivé par
-  //      défaut (CI rapide/déterministe) ; activer avec VENDRA_REAL_BROWSER_TEST=1.
+  // 61.4 IDENTITÉ RÉELLE (opt-in) : lance le Chromium embarqué et vérifie
+  //      l'identité ASSUMÉE (décision validée) : navigator.webdriver === true
+  //      sous Playwright (aucun retrait de --enable-automation, aucun script
+  //      d'init de masquage), et les en-têtes cohérents appliqués au contexte.
+  //      Désactivé par défaut (CI rapide/déterministe) ; activer avec
+  //      VENDRA_REAL_BROWSER_TEST=1.
   if (process.env.VENDRA_REAL_BROWSER_TEST === '1') {
     let chromium;
     try { chromium = originalLoad.call(Module, 'playwright', module, false).chromium; } catch (e) { chromium = null; }
@@ -6451,12 +6439,11 @@ console.log('\n[61] Contournement anti-bot : durcissement du lancement Chromium'
       await sp.applyStealthToContext(ctx, profile);
       const page = await ctx.newPage();
       await page.goto('about:blank');
-      const real = await page.evaluate(() => ({ wd: navigator.webdriver, inNav: ('webdriver' in navigator), hasUA: !!navigator.userAgentData, plugins: navigator.plugins.length }));
+      const real = await page.evaluate(() => ({ wd: navigator.webdriver, inNav: ('webdriver' in navigator), lang: navigator.language }));
       await browser.close();
-      assert(real.wd === false, `[61] Chromium réel : navigator.webdriver === false (obtenu : ${real.wd})`);
-      assert(real.inNav === true, '[61] Chromium réel : la propriété webdriver existe (comme un vrai Chrome)');
-      assert(real.hasUA === true, '[61] Chromium réel : navigator.userAgentData présent');
-      assert(real.plugins >= 1, '[61] Chromium réel : navigator.plugins non vide');
+      assert(real.wd === true, `[61] Chromium réel : navigator.webdriver === true (identité assumée, obtenu : ${real.wd})`);
+      assert(real.inNav === true, '[61] Chromium réel : la propriété webdriver existe (comportement natif, sans masquage)');
+      assert(real.lang === 'fr-FR', `[61] Chromium réel : locale cohérente fr-FR (obtenu : ${real.lang})`);
     }
   } else {
     console.log('  ↷ [61] test navigateur réel ignoré (VENDRA_REAL_BROWSER_TEST=1 pour l\'activer)');
