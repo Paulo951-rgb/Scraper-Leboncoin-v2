@@ -344,6 +344,7 @@ module.exports = {
   FIELDS_BY_KEY,
   SELLER_FIELD_KEYS,
   ESSENTIAL_FIELD_KEYS,
+  MODEL_KEY_FOR_EXPORT,
   ensureEssentialFields,
   filterAdByFields,
   toReadableBlock,

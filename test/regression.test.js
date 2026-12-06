@@ -7162,6 +7162,138 @@ console.log('\n[66] Politique de débit : reprise bornée d\'une page (refus tra
   console.log('\n[66] OK');
 }
 
+// ============================================================================
+// [67] PLAFOND DE BACKOFF CENTRALISÉ (clampBlockBackoffMs)
+// Toute valeur externe (CLI, opts, ancien réglage) ne peut NI réduire
+// arbitrairement le délai de sécurité après blocage (403/429), NI dépasser le
+// plafond de référence BACKOFF.enrichMaxMs (45 s).
+// ============================================================================
+{
+  const cfg = require('../src/main/config/scraping.js');
+  const { clampBlockBackoffMs } = cfg;
+
+  // Valeurs invalides → plafond de référence (45 s).
+  for (const v of [undefined, null, 0, -1, -45000, NaN, 'abc', '']) {
+    assert(clampBlockBackoffMs(v) === cfg.BACKOFF.enrichMaxMs,
+      `[67] clamp: valeur invalide (${String(v)}) → ${cfg.BACKOFF.enrichMaxMs}`);
+  }
+
+  // Valeur trop BASSE (réduction arbitraire impossible) → remontée au plancher
+  // de la politique active (enrichMinDelayMs), jamais un délai minuscule.
+  assert(clampBlockBackoffMs(100, { enrichMinDelayMs: 600 }) === 600,
+    '[67] clamp: 100 ms avec plancher 600 ms → relevé au plancher');
+  assert(clampBlockBackoffMs(100, { enrichMinDelayMs: 300 }) === 300,
+    '[67] clamp: 100 ms avec plancher explicite 300 ms → 300 ms');
+  assert(clampBlockBackoffMs(1, { enrichMinDelayMs: 300 }) === 300,
+    '[67] clamp: jamais sous le plancher même politique ultra-rapide');
+
+  // Valeur EXCESSIVE → ramenée au plafond (45 s), jamais au-delà.
+  assert(clampBlockBackoffMs(1e9) === cfg.BACKOFF.enrichMaxMs,
+    '[67] clamp: 1e9 ms → plafonné à BACKOFF.enrichMaxMs');
+  assert(clampBlockBackoffMs(60000) === cfg.BACKOFF.enrichMaxMs,
+    '[67] clamp: 60 s → plafonné à 45 s');
+
+  // Valeur valide dans les bornes → préservée.
+  assert(clampBlockBackoffMs(20000) === 20000, '[67] clamp: 20 s valide → inchangé');
+  assert(clampBlockBackoffMs(cfg.BACKOFF.enrichMaxMs) === cfg.BACKOFF.enrichMaxMs,
+    '[67] clamp: la valeur de référence est idempotente');
+
+  // La valeur renvoyée est toujours un entier.
+  assert(Number.isInteger(clampBlockBackoffMs(1234.7)), '[67] clamp: résultat entier');
+
+  // Câblage du pipeline : le plafond passe par le clamp (aucun `||` nu).
+  const pipeSrc = fs.readFileSync(path.join(base, 'services/scraping/leboncoin-pipeline.js'), 'utf8');
+  assert(/opts\.blockBackoffMaxMs = clampBlockBackoffMs\(opts\.blockBackoffMaxMs, policy\)/.test(pipeSrc),
+    '[67] pipeline: plafond de backoff asservi à clampBlockBackoffMs');
+  assert(!/opts\.blockBackoffMaxMs = opts\.blockBackoffMaxMs \|\|/.test(pipeSrc),
+    '[67] pipeline: plus de repli « || » non borné sur blockBackoffMaxMs');
+  assert(/clampBlockBackoffMs/.test(fs.readFileSync(path.join(base, 'config/scraping.js'), 'utf8')),
+    '[67] config: clampBlockBackoffMs défini dans la source unique');
+
+  console.log('\n[67] OK');
+}
+
+// ============================================================================
+// [68] ENRICHISSEMENT PILOTÉ PAR LE PROFIL DE DONNÉES
+// Les requêtes de détail sont asservies aux champs DEMANDÉS par le profil
+// (Défaut / Maximum / Personnalisé) et à leur état réel sur chaque annonce.
+// ============================================================================
+{
+  const { computeRequestedFields, detailFieldsNeeded, normalizeAd, findAdsIterative } = require(path.join(base, 'services/scraping/leboncoin-pipeline.js'));
+  const { DEFAULT_PROFILE_FIELDS } = require(path.join(base, 'services/exporting/dataProfiles.js'));
+  const { ALL_FIELD_KEYS, MODEL_KEY_FOR_EXPORT, SELLER_FIELD_KEYS } = require(path.join(base, 'services/exporting/exportFields.js'));
+
+  // 68.1 Profil Défaut : les données vendeur/état ne sont PAS demandées →
+  // jamais de requête de détail pour elles. En revanche `deliveryType` EST
+  // demandé et dérive des booléens internes livraison/mainPropre (absents des
+  // listes de recherche) : une requête de détail reste possible pour le
+  // compléter — décision asservie à l'état réel des champs (précision validée).
+  const defReq = computeRequestedFields({ profileId: 'default' });
+  assert(defReq.length === DEFAULT_PROFILE_FIELDS.length, '[68] Défaut : champs demandés = profil Défaut');
+  assert(detailFieldsNeeded(defReq).join(',') === 'livraison,mainPropre',
+    '[68] Défaut : seuls les booléens de remise (via deliveryType) peuvent déclencher une requête');
+  assert(!detailFieldsNeeded(defReq).some((k) => SELLER_FIELD_KEYS.has(k)),
+    '[68] Défaut : aucune donnée vendeur demandée');
+
+  // 68.2 Profil Maximum : les champs de détail sont demandés (clés du modèle).
+  const maxReq = computeRequestedFields({ profileId: 'maximum' });
+  for (const k of ['vendeurNote', 'nombreAvis', 'vendeurUrlProfil', 'etat', 'livraison', 'mainPropre']) {
+    assert(detailFieldsNeeded(maxReq).includes(k), `[68] Maximum : champ de détail demandé (${k})`);
+  }
+
+  // 68.3 Profil Personnalisé : correspondance clé d'export ↔ clé du modèle,
+  // notamment vendeurNbAvis → nombreAvis. Aucun champ demandé oublié.
+  const custReq = computeRequestedFields({ profileId: 'custom', profileFields: ['vendeurNbAvis', 'vendeurUrlProfil', 'prix'] });
+  assert(custReq.includes('nombreAvis'), '[68] Personnalisé : vendeurNbAvis traduit en nombreAvis (clé du modèle)');
+  assert(custReq.includes('prix'), '[68] Personnalisé : champ homonyme préservé (prix)');
+  assert(detailFieldsNeeded(custReq).join(',') === 'nombreAvis,vendeurUrlProfil',
+    '[68] Personnalisé : seuls les champs de détail cochés déclenchent une requête');
+
+  // 68.4 Exclusion « Données vendeur » : les champs vendeur ne sont plus
+  // demandés, même en profil Maximum (cohérent avec filterAdByFields).
+  const nsReq = computeRequestedFields({ profileId: 'maximum', includeSellerData: false });
+  assert(detailFieldsNeeded(nsReq).every((k) => !SELLER_FIELD_KEYS.has(k)) && detailFieldsNeeded(nsReq).includes('etat'),
+    '[68] Maximum sans données vendeur : état demandé, champs vendeur retirés');
+
+  // 68.5 Mesure réelle sur la FIXTURE search-results.har : profil Défaut → 0
+  // cible de détail (annonces avec description) ; Maximum → 3/3 cibles.
+  const har = JSON.parse(fs.readFileSync(path.join(base, '../../test/fixtures/search-results.har'), 'utf8'));
+  const raws = [];
+  for (const entry of har.log.entries || []) {
+    const t = entry.response?.content?.text || '';
+    let data = null;
+    try { data = JSON.parse(t.trim()); } catch { /* __NEXT_DATA__ géré ci-dessous */ }
+    if (!data) {
+      const m = t.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+      if (m) { try { data = JSON.parse(m[1]); } catch { data = null; } }
+    }
+    if (data) raws.push(...findAdsIterative(data, null));
+  }
+  const fixtureAds = raws.map(normalizeAd);
+  assert(fixtureAds.length === 3, '[68] fixture : 3 annonces de test');
+  const targetCount = (opts) => {
+    const req = computeRequestedFields(opts);
+    const need = detailFieldsNeeded(req);
+    const wantsDesc = req.includes('description');
+    return fixtureAds.filter((a) => a.url && ((wantsDesc && !a.description) || need.some((f) => a[f] == null))).length;
+  };
+  assert(targetCount({ profileId: 'default' }) === 2, '[68] FIXTURE Défaut : 2/3 ciblées UNIQUEMENT pour compléter deliveryType (mainPropre null sur les annonces 111/222) ; jamais pour le vendeur');
+  assert(targetCount({ profileId: 'maximum' }) === 3, '[68] FIXTURE Maximum : 3/3 annonces ciblées (champs de détail manquants)');
+  assert(targetCount({ profileId: 'custom', profileFields: ['prix', 'description', 'datePublication', 'dateScraping', 'ville', 'codePostal', 'photosCount', 'vendeurNom', 'vendeurType', 'id', 'title', 'url'] }) === 0,
+    '[68] FIXTURE Personnalisé sans champ de détail : 0 requête de détail');
+  assert(targetCount({ profileId: 'custom', profileFields: ['deliveryType'] }) === 2,
+    '[68] FIXTURE Personnalisé deliveryType : 2/3 ciblées (paires livraison/mainPropre incomplètes sur 111/222)');
+  assert(targetCount({ profileId: 'custom', profileFields: ['vendeurNbAvis'] }) === 1,
+    '[68] FIXTURE Personnalisé vendeurNbAvis : 1/3 ciblée (annonce 333 sans nombreAvis ; les 2 autres déjà complètes → aucune requête inutile)');
+
+  // 68.6 Le pipeline exploite bien la politique (présence des helpers).
+  const pipeSrc = fs.readFileSync(path.join(base, 'services/scraping/leboncoin-pipeline.js'), 'utf8');
+  assert(/computeRequestedFields\(this\.opts\)/.test(pipeSrc), '[68] pipeline : ciblage asservi aux champs du profil');
+  assert(/detailFieldsNeeded\(requestedFields\)/.test(pipeSrc), '[68] pipeline : champs de détail filtrés par profil');
+
+  console.log('\n[68] OK');
+}
+
 console.log(`\n=== RÉSULTAT : ${pass} réussis, ${fail} échoués ===`);
 process.exit(fail > 0 ? 1 : 0);
 }

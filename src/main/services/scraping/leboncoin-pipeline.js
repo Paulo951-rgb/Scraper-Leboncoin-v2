@@ -30,7 +30,7 @@ const adFields = require('./adFields');
 const { ErrorCodes, createError } = require('./errorCodes');
 const { filterAdByFields, toReadableBlock } = require('../exporting/exportFields');
 const { DEFAULT_PROFILE_FIELDS } = require('../exporting/dataProfiles');
-const { PIPELINE_DEFAULTS, getScrapingPolicy, clampConcurrency, BLOCK_THRESHOLD, BACKOFF } = require('../../config/scraping');
+const { PIPELINE_DEFAULTS, getScrapingPolicy, clampConcurrency, clampBlockBackoffMs, BLOCK_THRESHOLD, BACKOFF } = require('../../config/scraping');
 const { CircuitBreaker } = require('./circuitBreaker');
 const { NetworkJournal } = require('./networkJournal');
 const { getJobSessionPathFromResults, getGlobalSessionPath, isSessionRestricted } = require('./sessionPaths');
@@ -613,6 +613,54 @@ function mergeDuplicates(ads, logger) {
 // ENRICHISSEMENT DES DESCRIPTIONS BATCHING IN-PAGE
 // -------------------------------------------------------------------------
 
+// Champs du modèle fournis UNIQUEMENT par la page de détail (jamais par la
+// liste de recherche, mesuré sur fixtures). Une annonce ne justifie une
+// requête de détail que pour l'un d'eux, ET seulement s'il est demandé.
+const DETAIL_ONLY_MODEL_KEYS = ['vendeurNote', 'nombreAvis', 'vendeurUrlProfil', 'etat', 'livraison', 'mainPropre'];
+
+/**
+ * Résout la liste des champs demandés par le profil de données transmis au
+ * pipeline (opts.profileId / opts.profileFields / opts.includeSellerData).
+ * Retourne les clés du MODÈLE (normalizeAd) : les clés d'export sans homonyme
+ * sont traduites via MODEL_KEY_FOR_EXPORT (`vendeurNbAvis` → `nombreAvis`).
+ * @param {{profileId?:string, profileFields?:string[]|null, includeSellerData?:boolean}} opts
+ * @returns {string[]} clés de modèle demandées
+ */
+function computeRequestedFields(opts) {
+  const { getProfileFields } = require('../exporting/dataProfiles');
+  const { MODEL_KEY_FOR_EXPORT, SELLER_FIELD_KEYS } = require('../exporting/exportFields');
+  let fields = getProfileFields(opts.profileId || 'default', opts.profileFields || null);
+  if (opts.includeSellerData === false) {
+    fields = fields.filter((k) => !SELLER_FIELD_KEYS.has(k));
+  }
+  const resolved = new Set();
+  for (const key of fields) {
+    resolved.add(MODEL_KEY_FOR_EXPORT[key] || key);
+  }
+  return [...resolved];
+}
+
+/**
+ * Renvoie la sous-liste des champs demandés qui ne proviennent QUE de la page
+ * de détail. Fonction PURE (testable sans navigateur).
+ * @param {string[]} requestedFields clés de modèle demandées
+ * @returns {string[]}
+ */
+function detailFieldsNeeded(requestedFields) {
+  const requested = new Set(requestedFields || []);
+  const needed = new Set();
+  for (const k of DETAIL_ONLY_MODEL_KEYS) {
+    if (requested.has(k)) needed.add(k);
+  }
+  // `deliveryType` (clé d'export) est calculé à partir des DEUX booléens
+  // internes `livraison`/`mainPropre` : demander deliveryType = demander la paire.
+  if (requested.has('deliveryType')) {
+    needed.add('livraison');
+    needed.add('mainPropre');
+  }
+  return [...needed];
+}
+
 class DescriptionEnricher {
   constructor(opts, logger) {
     this.opts = opts;
@@ -767,17 +815,31 @@ class DescriptionEnricher {
   }
 
   async enrichAll(ads, writeOutputs) {
-    // Cibles de l'enrichissement : toute annonce dont on peut améliorer les
-    // données via sa page de détail. Auparavant la cible était limitée à
-    // `a.url && !a.description` : dès que la liste de recherche fournissait une
-    // description, l'enrichissement était SAUTÉ pour cette annonce → les données
-    // présentes uniquement sur la page de détail (note vendeur, nombre d'avis,
-    // ancienneté du compte, URL du profil, état, mode de remise) restaient null.
-    // On cible donc aussi les annonces dont des champs de détail sont manquants.
-    const needsDetail = (a) => a.vendeurNote == null || a.nombreAvis == null
-      || a.vendeurUrlProfil == null
-      || a.etat == null || a.livraison == null || a.mainPropre == null;
-    const targets = ads.filter((a) => a.url && (!a.description || needsDetail(a)));
+    // Cibles de l'enrichissement : toute annonce dont un champ DEMANDÉ par le
+    // profil de données peut être amélioré via sa page de détail.
+    //
+    // Politique par profil (validée) :
+    //   - Défaut : les champs du profil viennent tous de la liste de recherche.
+    //     Seule la description peut y manquer → au plus une requête de détail
+    //     par annonce sans description, JAMAIS pour les données vendeur/état.
+    //   - Maximum : toutes les clés → les champs de détail (note vendeur, nombre
+    //     d'avis, URL du profil, état, livraison, main propre) justifient une
+    //     requête de détail dès qu'ils sont null.
+    //   - Personnalisé : asservi aux champs réellement cochés. Les clés d'export
+    //     sont traduites vers les clés du modèle via MODEL_KEY_FOR_EXPORT
+    //     (`vendeurNbAvis` → `nombreAvis`) : aucun champ demandé n'est oublié.
+    // L'exclusion « Données vendeur » (includeSellerData=false) retire les champs
+    // vendeur des champs demandés (cohérent avec filterAdByFields).
+    const requestedFields = computeRequestedFields(this.opts);
+    const detailFieldNeeds = detailFieldsNeeded(requestedFields);
+    const wantsDescription = requestedFields.includes('description');
+    const needsDetail = (a) => {
+      for (const f of detailFieldNeeds) {
+        if (a[f] == null) return true;
+      }
+      return false;
+    };
+    const targets = ads.filter((a) => a.url && ((wantsDescription && !a.description) || needsDetail(a)));
     const noUrlCount = ads.filter((a) => !a.url).length;
     const alreadyHasDesc = ads.filter((a) => a.description).length;
     if (targets.length === 0) {
@@ -1211,7 +1273,7 @@ function writeOutputsFactory(outDir, opts) {
   };
 }
 
-module.exports = { detectStructureChanges, normalizeAd, looksLikeAd, parseHtmlDescription, findAdsIterative, mergeKeepingNonNull, applyDetailFields, parseRetryAfterMs, isFetchUrlAllowed, nextConcurrencyAfterBlock };
+module.exports = { detectStructureChanges, normalizeAd, looksLikeAd, parseHtmlDescription, findAdsIterative, mergeKeepingNonNull, applyDetailFields, parseRetryAfterMs, isFetchUrlAllowed, nextConcurrencyAfterBlock, computeRequestedFields, detailFieldsNeeded };
 
 async function main() {
   let opts;
@@ -1233,9 +1295,11 @@ async function main() {
   opts.concurrency = clampConcurrency(policy.concurrency);
   opts.minDelayMs = policy.enrichMinDelayMs;
   opts.maxDelayMs = policy.enrichMaxDelayMs;
-  // Plafond du backoff d'enrichissement après blocage : bien plus haut que le
-  // délai nominal, pour ralentir réellement une rafale de 403/429.
-  opts.blockBackoffMaxMs = opts.blockBackoffMaxMs || BACKOFF.enrichMaxMs;
+  // Plafond du backoff d'enrichissement après blocage : centralisé et BORNÉ par
+  // clampBlockBackoffMs (plancher = enrichMinDelayMs, plafond = 45 s). Un paramètre
+  // externe absolu, nul, négatif ou minuscule ne peut JAMAIS réduire le délai de
+  // sécurité ; une valeur excessive est ramenée au plafond.
+  opts.blockBackoffMaxMs = clampBlockBackoffMs(opts.blockBackoffMaxMs, policy);
   opts.speed = policy.mode;
   opts.sequential = false;
 

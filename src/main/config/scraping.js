@@ -158,6 +158,25 @@ function clampConcurrency(requested) {
   return Math.min(n, MAX_CONCURRENCY);
 }
 
+/**
+ * Plafonne le plafond de backoff d'enrichissement (blockBackoffMaxMs) à la valeur
+ * centralisée BACKOFF.enrichMaxMs (45 s). Protection contre toute réduction
+ * ARBITRAIRE du délai de sécurité : une valeur absente, nulle, négative, NaN,
+ * non-numérique ou anormalement basse est remplacée par le plafond de référence ;
+ * une valeur valide est maintenue si elle respecte le plancher, sinon relevée au
+ * plancher ; une valeur au-dessus du plafond est ramenée à BACKOFF.enrichMaxMs.
+ * Appelé UNIQUEMENT côté main process et pipeline (source unique config/scraping.js).
+ * @param {*} value valeur brute reçue (CLI, opts, ancien réglage)
+ * @param {{enrichMinDelayMs?:number}} [policy] politique active (plancher du backoff)
+ * @returns {number} plafond de backoff valide, dans [plancher, BACKOFF.enrichMaxMs]
+ */
+function clampBlockBackoffMs(value, policy) {
+  const floor = Math.max(1, Math.floor(policy?.enrichMinDelayMs ?? 0));
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return BACKOFF.enrichMaxMs;
+  return Math.min(BACKOFF.enrichMaxMs, Math.max(floor, Math.floor(n)));
+}
+
 // Valeurs par défaut du pipeline. La concurrence et les délais effectifs
 // proviennent de la politique active (getScrapingPolicy) ; ces valeurs ne servent
 // que de repli si le pipeline est utilisé en bibliothèque sans configuration.
@@ -203,6 +222,7 @@ module.exports = {
   getScrapingPolicy,
   getSpeedPreset,
   clampConcurrency,
+  clampBlockBackoffMs,
   PIPELINE_DEFAULTS,
   MAX_PAGES,
   BLOCK_THRESHOLD,
