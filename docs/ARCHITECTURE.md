@@ -138,8 +138,8 @@ Valeurs canoniques :
 
 | Profil | Description | Champs |
 |---|---|---|
-| **Défaut** | Scraping rapide et léger | 13 champs essentiels |
-| **Maximum** | Toutes les données disponibles | ~23 champs |
+| **Défaut** | Scraping rapide et léger | 14 champs essentiels (dont `photosUrls`) |
+| **Maximum** | Toutes les données disponibles | 22 champs |
 | **Personnalisé** | Choix de l'utilisateur | Sélection granulaire par catégorie |
 
 ### Convention

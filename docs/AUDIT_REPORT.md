@@ -1,4 +1,4 @@
-# Rapport d'audit — Leboncoin Scraper Pro
+# Rapport d'audit — Vendra
 
 *Date : 2026-10-10*
 *Branche : `audit/stabilization-2026` (base `main` @ `b15c978`)*

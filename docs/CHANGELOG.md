@@ -1,7 +1,64 @@
-# Changelog — Leboncoin Scraper Pro
+# Changelog — Vendra
 
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/). Les entrées
 décrivent des modifications vérifiées (code + tests).
+
+## [Non publié] — Migration « Vendra » depuis la base stable v0.1.0 — 2026-12-06
+
+Migration sélective des fonctionnalités indépendantes du scraping, sur la base
+stable `bfb59e6` (v0.1.0). **Aucun fichier de scraping n'a été modifié** :
+`harCapturer.js`, `leboncoin-pipeline.js`, `stealthProfile.js`, `rateLimiter.js`,
+`userAgents.js`, `scraping.js`, `captureState.js`, `circuitBreaker.js`,
+`networkJournal.js`, ainsi que `package.json`/`package-lock.json`.
+
+### Ajouté
+
+- **Identité Vendra** : titre de fenêtre, sidebar, logo, icône (`.ico`/`.png`)
+  et générateur `tools/generate-icon.py` ; 3 thèmes (Sombre, Clair, Graphite).
+- **Page Carte** dédiée (`mapModule.js`) : sélection de session, filtres prix et
+  main propre, géocodage API Gouv avec cache, regroupement, recentrage, popups.
+- **Page Évolution des prix** (`priceEvolutionModule.js` + `services/history/`) :
+  base historique persistante (SQLite natif ou repli JSON), identification
+  déterministe des produits, file de rapprochements à vérifier, corrections
+  manuelles, séries et graphiques adaptés au thème.
+- **Explorateur** : pagination, filtres conservés, galerie de photos, fiche
+  détaillée enrichie, ouverture du dossier de session.
+- **Composants d'interface** : toasts, modale de confirmation (`askModal`),
+  modale des presets, bandeau d'erreurs actionnable, actions déléguées.
+- **Export des logs** vers `BASE_OUT_DIR/logs` (identifiants de proxy masqués,
+  limite de 5 Mo).
+- **Statuts de session** : `report.json` (code de sortie, durée, partiel) écrit
+  après le pipeline, sans modifier son fonctionnement.
+
+### Modifié
+
+- **Dossier de données** : `Documents/Leboncoin Scraper Pro` → `Documents/Vendra`,
+  migré par `rename` au premier lancement ; repli sur l'ancien chemin en cas
+  d'échec. Les secrets et logs suivent `BASE_OUT_DIR` (plus de dossier orphelin).
+- **Exports** : `photosUrls` garanti dans tous les profils (vignettes/galerie) ;
+  exclusion des données vendeur effective aussi en profil Maximum.
+- **Diagnostics** : comptage des images basé sur `photosUrls` (modèle normalisé).
+
+### Corrigé
+
+- **Faux rapprochements historique** : les jetons de plateforme/connectique
+  (`AM4`, `AM5`, `DDR4/5`, `LGA1700`, `PCIE4`, `4K`…) ne sont plus traités comme
+  des références de modèle. Une annonce « Ryzen 5 9600X / processeur AM5 » n'est
+  plus écartée par une contradiction titre/description artificielle ; les vraies
+  variantes (`RTX 3060` vs `3060 Ti`) restent des contradictions.
+- **Toasts** : pile plafonnée à 5 notifications, couleurs alignées sur les
+  variables de thème (plus de fond sombre illisible en thème Clair).
+- **Modale `askConfirm`** : fermeture par `Échap` ou clic sur le fond, nettoyage
+  des écouteurs (pas de promesse orpheline ni de double résolution).
+- **Migration userData** : ne déplace plus le dossier d'une autre identité
+  technique ; no-op tant que `productName` reste « Leboncoin Scraper Pro ».
+
+### Sécurité
+
+- Permissions navigateur refusées par défaut, sauf l'écriture presse-papiers.
+- Préflight Chromium au démarrage (message clair si le navigateur embarqué manque).
+- Migration des données sans copie destructive ; validation des options IPC
+  historiques (pagination, actions de correction).
 
 ## [Non publié] — Phase 3 (suite) : carte, ressources locales, packaging Windows — 2026-10-10
 

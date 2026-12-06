@@ -7,68 +7,6 @@ const statHandDelivery = document.getElementById('statHandDelivery');
 const statLivraison = document.getElementById('statLivraison');
 const statDeliveryTypeDist = document.getElementById('statDeliveryTypeDist');
 
-// Compat + sélection des points de carte : regroupés dans un seul IIFE qui
-// expose les helpers au `window` pour que les tests puissent les charger
-// directement (sans jsdom ni Leaflet). Les fonctions rendues globales portent
-// des noms explicites ; le rendu réel (renderMap) reste appelé par renderStatsView.
-(() => {
-  /**
-   * Calcule le deliveryType depuis les anciens champs livraison/mainPropre
-   * pour la rétro-compatibilité des annonces cachées sans deliveryType.
-   */
-  function _computeDeliveryTypeCompatMap(livraison, mainPropre) {
-    if (livraison === true && mainPropre === true) return 'les_deux';
-    if (livraison === true) return 'livraison';
-    if (mainPropre === true) return 'main_propre';
-    if (livraison === false && mainPropre === false) return 'aucun';
-    if (livraison === false) return 'aucun';
-    if (mainPropre === false) return 'aucun';
-    return 'inconnu';
-  }
-
-  function _deliveryTypeOf(a) {
-    return a.deliveryType ?? _computeDeliveryTypeCompatMap(
-      a.livraison ?? a.shipping,
-      a.mainPropre ?? a.handDelivery
-    );
-  }
-
-  // Déduplique (une même annonce peut apparaître dans plusieurs sessions) puis
-  // applique, si demandé, le filtre « remise en main propre ». Logique pure,
-  // testable sans DOM ni Leaflet.
-  function computeMapPoints(ads, handDeliveryOnly) {
-    const list = Array.isArray(ads) ? ads : [];
-    const seen = new Set();
-    const deduped = [];
-    for (const a of list) {
-      const key = a.id || a.url || a.title;
-      if (key) {
-        if (seen.has(key)) continue;
-        seen.add(key);
-      }
-      deduped.push(a);
-    }
-    const target = handDeliveryOnly
-      ? deduped.filter((a) => {
-          const dt = _deliveryTypeOf(a);
-          return dt === 'main_propre' || dt === 'les_deux';
-        })
-      : deduped;
-    return { deduped, target };
-  }
-
-  // Coordonnées valides = [lat, lng] finis, lat ∈ [-90,90], lng ∈ [-180,180].
-  // Ignore proprement les coordonnées absentes, nulles ou hors bornes au lieu de
-  // placer une annonce à un emplacement inventé.
-  function isValidLatLng(coords) {
-    return Array.isArray(coords) && coords.length === 2 &&
-      Number.isFinite(coords[0]) && Number.isFinite(coords[1]) &&
-      coords[0] >= -90 && coords[0] <= 90 &&
-      coords[1] >= -180 && coords[1] <= 180;
-  }
-
-  Object.assign(window, { _computeDeliveryTypeCompatMap, _deliveryTypeOf, computeMapPoints, isValidLatLng });
-})();
 const statPro = document.getElementById('statPro');
 const statPart = document.getElementById('statPart');
 
@@ -144,10 +82,12 @@ function renderStatsView() {
     if (!dt) {
       const livraison = a.livraison ?? a.shipping;
       const mainPropre = a.mainPropre ?? a.handDelivery;
+      // Doit reproduire computeDeliveryType : false + null → aucun (pas inconnu),
+      // sinon l'onglet Stats diverge de l'explorateur et de la fiche annonce.
       if (livraison === true && mainPropre === true) dt = 'les_deux';
       else if (livraison === true) dt = 'livraison';
       else if (mainPropre === true) dt = 'main_propre';
-      else if (livraison === false && mainPropre === false) dt = 'aucun';
+      else if (livraison === false || mainPropre === false) dt = 'aucun';
       else dt = 'inconnu';
     }
     if (dt === 'livraison') livraisonCount++;
@@ -171,191 +111,9 @@ function renderStatsView() {
   statPart.textContent = fmt(partCount);
 
   renderCharts(sourceAds, { livraisonCount, mainPropreCount, lesDeuxCount, aucunCount, inconnuCount, nonRenseigneCount });
-  renderMap(sourceAds);
 }
 
-// 🗺️ NOUVEAU : Géocodeur officiel API Gouv France avec Cache Local (LocalStorage)
-async function geocodeCityGov(cityName, zipcode) {
-  if (!cityName) return null;
-  const cleanCity = cityName.toLowerCase().trim();
-  const cacheKey = `geo-cache-${cleanCity}-${zipcode || ''}`;
-  
-  // Lecture du cache local (tolérant aux données corrompues : un cache mal
-  // écrit ne doit pas faire crasher tout le rendu de carte).
-  const cached = localStorage.getItem(cacheKey);
-  if (cached) {
-    try {
-      const parsed = JSON.parse(cached);
-      if (Array.isArray(parsed) && parsed.length === 2) return parsed;
-      localStorage.removeItem(cacheKey);
-    } catch {
-      localStorage.removeItem(cacheKey);
-    }
-  }
-
-  try {
-    let url = `https://geo.api.gouv.fr/communes?nom=${encodeURIComponent(cleanCity)}&fields=centre&limit=1`;
-    if (zipcode && /^\d{5}$/.test(zipcode)) {
-      url = `https://geo.api.gouv.fr/communes?codePostal=${zipcode}&fields=centre&limit=1`;
-    }
-
-    // Timeout : sans AbortController, une API gouv injoignable pouvait bloquer
-    // indéfiniment le rendu de la carte (fetch natif n'a pas d'option timeout).
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
-    let res;
-    try {
-      res = await fetch(url, { signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data[0] && data[0].centre) {
-        const lngLat = data[0].centre.coordinates; // Format gouv : [longitude, latitude]
-        const latLng = [lngLat[1], lngLat[0]]; // Format Leaflet : [latitude, longitude]
-        
-        localStorage.setItem(cacheKey, JSON.stringify(latLng)); // Sauvegarde cache
-        return latLng;
-      }
-    }
-  } catch (err) {
-    console.warn(`[Geocoding API Gouv] Échec pour la ville ${cityName} :`, err.message);
-  }
-  return null;
-}
-
-// Affiche un message d'état sous la carte (aucun point, Leaflet indisponible,
-// coordonnées manquantes…) sans toucher au DOM interne de Leaflet (écrire dans
-// le conteneur de la carte le détruirait).
-function setMapStatus(message) {
-  const el = document.getElementById('mapStatus');
-  if (!el) return;
-  el.textContent = message || '';
-  el.classList.toggle('hidden', !message);
-}
-
-// 🗺️ CARTE INTERACTIVE LEAFLET AVEC FILTRAGE MAIN PROPRE ET API GOUV (SUR SAUVEGARDE PROPRE)
-async function renderMap(ads) {
-  // Diagnostic Leaflet : si le script CDN n'a pas pu charger (réseau bloqué,
-  // CSP, etc.), on prévient l'utilisateur au lieu de rester silencieux.
-  if (typeof L === 'undefined') {
-    setMapStatus('⚠️ Carte indisponible : la bibliothèque Leaflet n\'a pas pu être chargée (connexion Internet requise).');
-    console.warn('[Carte] Leaflet non disponible (L undefined) — vérifiez la connectivité ou la CSP.');
-    return;
-  }
-
-  // Invalide tout run précédent : on est désormais la plus récente renderMap.
-  const gen = ++mapRenderGen;
-  const isStale = () => gen !== mapRenderGen;
-
-  try {
-    if (!mapInstance) {
-      mapInstance = L.map('leafletMap').setView([46.603354, 1.888334], 5);
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 18,
-        attribution: '© OpenStreetMap',
-      }).addTo(mapInstance);
-    }
-
-    // Calque dédié aux marqueurs : vidé à chaque rendu. On n'utilise PAS
-    // `instanceof L.Marker` (fragile si le constructeur change de référence) et
-    // on garantit l'absence de doublons de marqueurs après plusieurs rendus.
-    if (!mapMarkerLayer) {
-      mapMarkerLayer = L.layerGroup().addTo(mapInstance);
-    }
-    mapMarkerLayer.clearLayers();
-
-    const mapHandDeliveryEl = document.getElementById('mapHandDeliveryOnly');
-    const mapHandDeliveryOnly = !!(mapHandDeliveryEl && mapHandDeliveryEl.checked);
-
-    const { deduped, target } = computeMapPoints(ads, mapHandDeliveryOnly);
-    const dupes = ads.length - deduped.length;
-    console.log(`[Carte] ${mapHandDeliveryOnly ? 'Filtre main propre ON' : 'Filtre main propre OFF'} : ${target.length} annonce(s) à géocoder sur ${deduped.length} (${dupes} doublon(s) supprimé(s))`);
-
-    // Rien à afficher : message explicite plutôt qu'une carte muette.
-    if (target.length === 0) {
-      setMapStatus(mapHandDeliveryOnly
-        ? 'Aucune annonce en remise en main propre dans cette sélection. Décochez le filtre pour afficher toutes les annonces localisables.'
-        : 'Aucune annonce à localiser dans cette sélection.');
-      if (mapInstance) mapInstance.invalidateSize();
-      return;
-    }
-
-    // Géocodage à concurrence limitée
-    const GEOCODE_CONCURRENCY = 6;
-    const queue = [...target];
-    let placed = 0;
-    let geocodeFailed = 0;
-
-    const placeMarker = (a, coords) => {
-      if (isStale()) return;
-      if (!isValidLatLng(coords)) { geocodeFailed++; return; }
-      // Léger décalage pour éviter la superposition exacte de plusieurs annonces
-      // d'une même ville ; reste dans l'ordre [latitude, longitude] attendu par
-      // Leaflet (le géocodeur gouv renvoie [longitude, latitude], déjà inversé).
-      const jitterCoords = [
-        coords[0] + (Math.random() - 0.5) * 0.012,
-        coords[1] + (Math.random() - 0.5) * 0.012,
-      ];
-      const marker = L.marker(jitterCoords);
-      const dt = _deliveryTypeOf(a);
-      const deliveryTxt = dt === 'livraison' ? '📦 Livraison possible'
-        : dt === 'main_propre' ? '🤝 Remise en main propre'
-        : dt === 'les_deux' ? '📦🤝 Livraison + Main propre'
-        : dt === 'aucun' ? '🚫 Aucune remise'
-        : 'ℹ️ Remise non précisée';
-      marker.bindPopup(`
-        <div style="font-family:sans-serif; font-size:0.8rem; line-height:1.3;">
-          <strong>${escapeHtml(a.title)}</strong><br>
-          <span style="color:var(--primary-color); font-weight:bold;">${a.prix != null ? a.prix + ' €' : (a.price != null ? a.price + ' €' : '-')}</span><br>
-          📍 ${escapeHtml(a.city || 'Ville')}<br>
-          ${deliveryTxt}<br>
-          <a href="#" onclick="openUrl('${escapePath(a.url)}'); return false;" style="color:#38bdf8; text-decoration:underline;">Ouvrir l'annonce</a>
-        </div>
-      `);
-      mapMarkerLayer.addLayer(marker);
-      placed++;
-    };
-
-    const worker = async () => {
-      while (queue.length > 0) {
-        if (isStale()) return;
-        const a = queue.shift();
-        if (!a) break;
-        try {
-          const coords = await geocodeCityGov(a.city, a.zipcode);
-          placeMarker(a, coords);
-        } catch (err) {
-          geocodeFailed++;
-          console.warn(`[Carte] géocodage échoué pour ${a.city || '?'} :`, err.message);
-        }
-      }
-    };
-
-    await Promise.all(Array.from({ length: Math.min(GEOCODE_CONCURRENCY, target.length) }, () => worker()));
-
-    // Un rendu plus récent a pris le relais : ne pas écraser son message.
-    if (isStale()) return;
-
-    // Compte-rendu utilisateur : nombre de points affichés + raison si vide.
-    if (placed === 0) {
-      setMapStatus('Aucune annonce localisable dans cette sélection (villes ou codes postaux absents/reconnus par le géocodage).');
-    } else {
-      const parts = [`${placed} annonce(s) localisée(s) sur la carte.`];
-      if (geocodeFailed > 0) parts.push(`${geocodeFailed} sans coordonnées exploitables.`);
-      if (dupes > 0) parts.push(`${dupes} doublon(s) ignoré(s).`);
-      setMapStatus(parts.join(' '));
-    }
-
-    // Important : invalider la taille après le rendu pour que Leaflet recalcule
-    if (mapInstance) mapInstance.invalidateSize();
-  } catch (err) {
-    console.error('[Carte] Erreur lors du rendu de la carte :', err.message);
-    setMapStatus('⚠️ Impossible d\'afficher la carte (erreur d\'initialisation).');
-  }
-}
-
+// La carte géographique est désormais dans son propre onglet (mapModule.js).
 
 function renderCharts(ads, transactionStats) {
   // Garde contre les canvas absents du DOM
@@ -364,6 +122,22 @@ function renderCharts(ads, transactionStats) {
   const citiesCanvas = document.getElementById('topCitiesChart');
   const transactionCanvas = document.getElementById('transactionChart');
   if (!priceDistCanvas || !sellerCanvas || !citiesCanvas || !transactionCanvas) return;
+
+  // Palette lue depuis les variables CSS du thème actif : les graphiques
+  // suivent Sombre / Clair / Graphite au lieu de couleurs Tailwind figées
+  // (#38bdf8 bleu, #8b5cf6 violet) qui juraient avec la marque et empêchaient
+  // la lisibilité des axes sur fond sombre (ticks sans couleur = noir sur noir).
+  const css = (name, fallback) => (getComputedStyle(document.body).getPropertyValue(name).trim() || fallback);
+  const C = {
+    primary: css('--primary-color', '#5fa79d'),
+    muted: css('--text-muted', '#9aa1ac'),
+    text: css('--text-color', '#e6e8ec'),
+    grid: css('--border-color', '#313640'),
+    green: css('--green-deal', '#5bbf87'),
+    accent: css('--accent-muted', '#b8a06a'),
+    danger: css('--danger-color', '#e0655f'),
+    tooltipBg: css('--card-bg', '#212429'),
+  };
 
   // Aucune donnée (ou Chart.js indisponible) : on DÉTRUIT les instances
   // existantes pour ne pas laisser à l'écran les graphiques de la session
@@ -415,11 +189,18 @@ function renderCharts(ads, transactionStats) {
     }
     priceDistChartInstance = new Chart(priceDistCtx, {
       type: 'bar',
-      data: { labels, datasets: [{ label: 'Nombre d\'annonces', data: buckets, backgroundColor: '#38bdf8', borderRadius: 6 }] },
+      data: { labels, datasets: [{ label: 'Nombre d\'annonces', data: buckets, backgroundColor: C.primary, borderRadius: 6 }] },
       options: {
         responsive: true, maintainAspectRatio: false,
-        plugins: { title: { display: true, text: 'Distribution des Prix' }, legend: { display: false } },
-        scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
+        plugins: {
+          title: { display: true, text: 'Distribution des Prix', color: C.text },
+          legend: { display: false },
+          tooltip: { backgroundColor: C.tooltipBg, padding: 12, cornerRadius: 8, bodyColor: C.text, titleColor: C.text },
+        },
+        scales: {
+          x: { ticks: { color: C.muted }, grid: { color: C.grid } },
+          y: { beginAtZero: true, ticks: { precision: 0, color: C.muted }, grid: { color: C.grid } },
+        },
       },
     });
   }
@@ -441,7 +222,7 @@ function renderCharts(ads, transactionStats) {
       datasets: [{
         label: 'Nombre d\'annonces',
         data: [partCount, proCount],
-        backgroundColor: ['#38bdf8', '#8b5cf6'],
+        backgroundColor: [C.primary, C.accent],
         borderRadius: 8,
         borderSkipped: false,
         barPercentage: 0.65,
@@ -453,10 +234,12 @@ function renderCharts(ads, transactionStats) {
       responsive: true,
       maintainAspectRatio: false,
       plugins: {
-        title: { display: true, text: 'Vendeurs Particuliers vs Pros', padding: { bottom: 10 } },
+        title: { display: true, text: 'Vendeurs Particuliers vs Pros', padding: { bottom: 10 }, color: C.text },
         legend: { display: false },
         tooltip: {
-          backgroundColor: 'rgba(15,23,42,0.95)',
+          backgroundColor: C.tooltipBg,
+          titleColor: C.text,
+          bodyColor: C.text,
           padding: 12,
           cornerRadius: 8,
           callbacks: {
@@ -471,11 +254,11 @@ function renderCharts(ads, transactionStats) {
       scales: {
         x: {
           beginAtZero: true,
-          ticks: { precision: 0, color: getComputedStyle(document.body).getPropertyValue('--text-muted').trim() || '#94a3b8' },
-          grid: { color: 'rgba(148,163,184,0.12)' },
+          ticks: { precision: 0, color: C.muted },
+          grid: { color: C.grid },
         },
         y: {
-          ticks: { color: getComputedStyle(document.body).getPropertyValue('--text-muted').trim() || '#94a3b8' },
+          ticks: { color: C.muted },
           grid: { display: false },
         },
       },
@@ -485,7 +268,9 @@ function renderCharts(ads, transactionStats) {
   // 3) Top 10 villes par nombre d'annonces
   const cityCounts = {};
   for (const a of ads) {
-    const c = (a.city || 'Inconnue').trim() || 'Inconnue';
+    // Compatibilité anciennes sessions : le modèle expose `city`, mais les
+    // exports « métier » et certaines sessions antérieures utilisent `ville`.
+    const c = (a.city || a.ville || 'Inconnue').trim() || 'Inconnue';
     cityCounts[c] = (cityCounts[c] || 0) + 1;
   }
   const topCities = Object.entries(cityCounts).sort((a, b) => b[1] - a[1]).slice(0, 10);
@@ -496,16 +281,20 @@ function renderCharts(ads, transactionStats) {
     type: 'bar',
     data: {
       labels: topCities.map((c) => c[0]),
-      datasets: [{ label: 'Annonces', data: topCities.map((c) => c[1]), backgroundColor: '#22c55e', borderRadius: 6 }],
+      datasets: [{ label: 'Annonces', data: topCities.map((c) => c[1]), backgroundColor: C.green, borderRadius: 6 }],
     },
     options: {
       indexAxis: 'y', responsive: true, maintainAspectRatio: false,
-      plugins: { title: { display: true, text: 'Top 10 Villes' }, legend: { display: false } },
+      plugins: {
+        title: { display: true, text: 'Top 10 Villes', color: C.text },
+        legend: { display: false },
+        tooltip: { backgroundColor: C.tooltipBg, titleColor: C.text, bodyColor: C.text, padding: 12, cornerRadius: 8 },
+      },
       scales: {
-        x: { beginAtZero: true, ticks: { precision: 0 } },
+        x: { beginAtZero: true, ticks: { precision: 0, color: C.muted }, grid: { color: C.grid } },
         // Force l'affichage des 10 labels de villes (autoSkip désactivé, aucun
         // masquage alterné).
-        y: { ticks: { autoSkip: false, maxTicksLimit: 10 } },
+        y: { ticks: { autoSkip: false, maxTicksLimit: 10, color: C.muted }, grid: { display: false } },
       },
     },
   });
@@ -518,11 +307,13 @@ function renderCharts(ads, transactionStats) {
   transactionChartInstance = new Chart(transactionCtx, {
     type: 'bar',
     data: {
-      labels: ['📦 Livraison', '🤝 Main propre', '📦+🤝 Les deux', '🚫 Aucun', '❓ Inconnu'],
+      // Libellés sans emoji : l'identité graphique repose sur des icônes
+      // vectorielles, pas sur des pictogrammes emoji (incohérents selon l'OS).
+      labels: ['Livraison', 'Main propre', 'Les deux', 'Aucun', 'Inconnu'],
       datasets: [{
         label: 'Nombre d\'annonces',
         data: [tStats.livraisonCount, tStats.mainPropreCount, tStats.lesDeuxCount, tStats.aucunCount || 0, tStats.inconnuCount || tStats.nonRenseigneCount || 0],
-        backgroundColor: ['#38bdf8', '#22c55e', '#a855f7', '#f97316', '#64748b'],
+        backgroundColor: [C.primary, C.green, C.accent, C.danger, C.muted],
         borderRadius: 8,
         borderSkipped: false,
         barPercentage: 0.65,
@@ -534,10 +325,12 @@ function renderCharts(ads, transactionStats) {
       responsive: true,
       maintainAspectRatio: false,
       plugins: {
-        title: { display: true, text: 'Modes de Remise', padding: { bottom: 10 } },
+        title: { display: true, text: 'Modes de Remise', padding: { bottom: 10 }, color: C.text },
         legend: { display: false },
         tooltip: {
-          backgroundColor: 'rgba(15,23,42,0.95)',
+          backgroundColor: C.tooltipBg,
+          titleColor: C.text,
+          bodyColor: C.text,
           padding: 12,
           cornerRadius: 8,
           callbacks: {
@@ -546,14 +339,15 @@ function renderCharts(ads, transactionStats) {
         },
       },
       scales: {
-        x: { beginAtZero: true, ticks: { precision: 0 } },
-        y: { ticks: { color: getComputedStyle(document.body).getPropertyValue('--text-muted').trim() || '#94a3b8' }, grid: { display: false } },
+        x: { beginAtZero: true, ticks: { precision: 0, color: C.muted }, grid: { color: C.grid } },
+        y: { ticks: { color: C.muted }, grid: { display: false } },
       },
     },
   });
 }
 
-// Écouteur pour rafraîchir la carte si on coche/décoche la remise en main propre
-document.getElementById('mapHandDeliveryOnly')?.addEventListener('change', () => {
-  renderStatsView();
+// Les graphiques figent leurs couleurs à la construction : on les reconstruit
+// au changement de thème pour qu'ils suivent la palette active.
+document.addEventListener('themechange', () => {
+  if (document.getElementById('tab-stats')?.classList.contains('active')) renderStatsView();
 });

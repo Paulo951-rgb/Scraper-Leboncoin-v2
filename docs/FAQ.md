@@ -1,6 +1,6 @@
-# FAQ — Leboncoin Scraper Pro
+# FAQ — Vendra
 
-Questions fréquentes sur l'utilisation de **Leboncoin Scraper Pro**.
+Questions fréquentes sur l'utilisation de **Vendra**.
 
 ---
 
@@ -60,7 +60,7 @@ L'application gère ces cas avec les codes d'erreur `AD_DELETED` et `AD_MODIFIED
 
 ## Où sont enregistrées les données ?
 
-- **Version installée** : `Documents/Leboncoin Scraper Pro/`
+- **Version installée** : `Documents/Vendra/`
   - `jobs/job-<timestamp>/results/annonces.json` — données structurées.
   - `jobs/job-<timestamp>/results/annonces.txt` — texte lisible.
   - `jobs/job-<timestamp>/capture.har` — capture réseau brute.
@@ -86,7 +86,7 @@ npm run dist
 ```
 
 Produit dans `dist/` :
-- `Leboncoin Scraper Pro Setup x.x.x.exe` — installeur NSIS.
+- `Leboncoin Scraper Pro Setup x.x.x.exe` — installeur NSIS (nom de fichier hérité ; l'application s'affiche sous le nom **Vendra**).
 - `Leboncoin-Scraper-Pro-Portable-x.x.x.exe` — version portable.
 
 ### Packaging local (test)
@@ -149,7 +149,7 @@ Deux formats d'export sont disponibles :
 > **Note** : Les formats XLSX (Excel) et CSV ne sont **plus disponibles**. Seuls JSON et TXT sont générés.
 
 Le contenu des exports dépend du **profil** choisi :
-- **Défaut** : 13 champs essentiels.
+- **Défaut** : 14 champs essentiels (dont les URLs des photos pour la galerie).
 - **Maximum** : toutes les données disponibles.
 - **Personnalisé** : uniquement les champs sélectionnés.
 
@@ -174,12 +174,12 @@ Cette valeur est extraite à partir des attributs structurés de l'annonce et de
 ## Quelle est la différence entre les profils Défaut et Maximum ?
 
 ### Profil Défaut
-- **13 champs essentiens** : id, title, url, prix, ville, codePostal, deliveryType, datePublication, dateScraping, vendeurNom, vendeurType, photosCount, description.
+- **14 champs essentiels** : id, title, url, prix, ville, codePostal, deliveryType, datePublication, dateScraping, vendeurNom, vendeurType, photosCount, photosUrls, description.
 - Scraping **rapide et léger**.
 - Idéal pour un aperçu rapide des annonces.
 
 ### Profil Maximum
-- **Toutes les données disponibles** (~23 champs) : tous les champs du profil Défaut + vendeurId, vendeurNote, vendeurNbAvis, vendeurUrlProfil, vendeurAnciennete, likes, dateModification, etat, photosUrls.
+- **Toutes les données disponibles** (22 champs) : tous les champs du profil Défaut + vendeurId, vendeurNote, vendeurNbAvis, vendeurUrlProfil, vendeurAnciennete, likes, dateModification, etat.
 - Scraping **complet**.
 - Idéal pour une sauvegarde exhaustive.
 

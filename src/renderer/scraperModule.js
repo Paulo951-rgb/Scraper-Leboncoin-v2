@@ -212,9 +212,9 @@ function renderPresets() {
   presetsRow.innerHTML = presets
     .map(
       (p, i) => `
-    <div class="preset-chip" onclick="loadPreset(${i})">
+    <div class="preset-chip" data-action="loadPreset" data-id="${i}">
       📌 ${escapeHtml(p.name)}
-      <span style="color:#ef4444; margin-left:4px;" onclick="event.stopPropagation(); deletePreset(${i})">✕</span>
+      <span style="color:#ef4444; margin-left:4px;" data-action="deletePreset" data-id="${i}">✕</span>
     </div>
   `
     )
@@ -248,20 +248,62 @@ function applySearchConfig(cfg) {
   }
 }
 
+// Enregistrement d'un preset : `window.prompt()` n'est PAS supporté par Electron
+// (il ne s'affiche pas) → le bouton « Sauvegarder comme Preset » était inopérant.
+// On utilise une modale dédiée.
+const presetModal = document.getElementById('presetModal');
+const presetNameInput = document.getElementById('presetNameInput');
+const presetConfirmBtn = document.getElementById('presetConfirmBtn');
+const presetCancelBtn = document.getElementById('presetCancelBtn');
+
+function closePresetModal() {
+  if (presetModal) presetModal.classList.add('hidden');
+}
+
 savePresetBtn.addEventListener('click', () => {
   const cfg = collectSearchConfig();
-  if (!cfg.searchUrl) return alert('Veuillez entrer une URL de recherche.');
-  const name = prompt('Nom du modèle de recherche :', 'Ma Recherche');
-  if (name) {
-    presets.push({ name, ...cfg });
-    localStorage.setItem('search-presets', JSON.stringify(presets));
-    renderPresets();
-  }
+  if (!cfg.searchUrl) return showToast('Veuillez entrer une URL de recherche.', 'warn');
+  if (!presetModal || !presetNameInput) return;
+  presetNameInput.value = 'Ma Recherche';
+  presetModal.classList.remove('hidden');
+  presetNameInput.focus();
+  presetNameInput.select();
 });
+
+if (presetConfirmBtn) {
+  presetConfirmBtn.addEventListener('click', () => {
+    const name = (presetNameInput?.value || '').trim();
+    if (!name) { presetNameInput?.focus(); return; }
+    presets.push({ name, ...collectSearchConfig() });
+    try { localStorage.setItem('search-presets', JSON.stringify(presets)); } catch { /* quota */ }
+    renderPresets();
+    closePresetModal();
+  });
+}
+if (presetCancelBtn) presetCancelBtn.addEventListener('click', closePresetModal);
+if (presetNameInput) {
+  presetNameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); presetConfirmBtn?.click(); }
+    if (e.key === 'Escape') { e.preventDefault(); closePresetModal(); }
+  });
+}
+if (presetModal) {
+  presetModal.addEventListener('click', (e) => { if (e.target === presetModal) closePresetModal(); });
+}
 
 window.loadPreset = (i) => {
   const p = presets[i];
-  if (p) applySearchConfig({ searchUrl: p.url || p.searchUrl, pages: p.pages, ...p });
+  if (!p) return;
+  // Les clés explicites écrasent les résidus du spread : l'ancienne version
+  // re-spreadait l'objet preset APRÈS searchUrl, donc la clé historique `url`
+  // écrasait `searchUrl` → le champ URL restait inchangé.
+  applySearchConfig({
+    searchUrl: p.searchUrl || p.url,
+    pages: p.pages,
+    limit: p.limit,
+    noDesc: p.noDesc,
+    proxyUrl: p.proxyUrl,
+  });
 };
 
 window.deletePreset = (i) => {
@@ -286,7 +328,7 @@ window.toggleCompare = (adId) => {
 };
 
 openCompareModalBtn.addEventListener('click', () => {
-  if (compareSet.size === 0) return alert('Sélectionnez au moins 1 annonce avec les cases ☑️ pour comparer.');
+  if (compareSet.size === 0) return showToast('Sélectionnez au moins 1 annonce avec les cases ☑️ pour comparer.', 'warn');
 
   const seenIds = new Set();
   const selectedAds = [];
@@ -305,15 +347,15 @@ openCompareModalBtn.addEventListener('click', () => {
   compareGrid.innerHTML = selectedAds
     .map((a) => {
       const sellerName = includeSellerData ? (a.vendeurNom || a.seller || 'Particulier') : 'Masqué';
-      const priceText = a.prix != null ? a.prix + ' €' : (a.price != null ? a.price + ' €' : '-');
-      const thumb = (a.photosUrls && a.photosUrls[0]) || (a.images && a.images[0]) || noPhotoUrl();
+      const priceText = Number.isFinite(priceOf(a)) ? priceOf(a) + ' €' : '-';
+      const thumb = sanitizeImageUrl((a.photosUrls && a.photosUrls[0]) || (a.images && a.images[0])) || noPhotoUrl();
       return `
       <div class="compare-col">
         <img src="${escapeHtml(thumb)}" style="width:100%; height:140px; object-fit:cover; border-radius:6px;">
         <strong>${escapeHtml(a.title || a.titre || 'Sans titre')}</strong>
         <div style="font-size:1.2rem; font-weight:bold; color:var(--primary-color);">${escapeHtml(priceText)}</div>
         <div style="font-size:0.8rem;">Vendeur : ${escapeHtml(sellerName)}</div>
-        <button class="btn btn-primary btn-small" onclick="openUrl('${escapePath(a.url)}')">🔗 Voir Leboncoin</button>
+        <button class="btn btn-primary btn-small" data-action="openUrl" data-url="${escapeHtml(a.url)}">🔗 Voir Leboncoin</button>
       </div>
     `;
     })
@@ -376,15 +418,17 @@ openSettingsModalBtn.addEventListener('click', async () => {
 
 closeSettingsModalBtn.addEventListener('click', () => settingsModal.classList.add('hidden'));
 
-// Aperçu du thème en temps réel quand on change dans la modale
+// Aperçu du thème en temps réel quand on change dans la modale.
 cfgTheme.addEventListener('change', () => {
-  document.body.className = cfgTheme.value;
+  // applyTheme notifie aussi les modules qui figent des couleurs à la
+  // construction (Chart.js) et préserve les classes hors thème.
+  window.applyTheme(cfgTheme.value);
 });
 
 saveSettingsBtn.addEventListener('click', async () => {
   const theme = cfgTheme.value;
   localStorage.setItem('app-theme', theme);
-  document.body.className = theme;
+  window.applyTheme(theme);
 
   await window.api.saveConfig({
     scrapeSpeed: cfgScrapeSpeed.value,
@@ -396,13 +440,18 @@ saveSettingsBtn.addEventListener('click', async () => {
     logRetentionDays: parseInt(cfgLogRetention.value, 10) || 7,
   });
   settingsModal.classList.add('hidden');
-  alert('Paramètres enregistrés avec succès !');
+  showToast('Paramètres enregistrés avec succès !', 'success');
 });
 
 resetSettingsBtn.addEventListener('click', async () => {
-  if (!confirm('Réinitialiser tous les paramètres aux valeurs par défaut ?')) return;
+  const ok = await askConfirm({
+    title: 'Réinitialiser les paramètres',
+    message: 'Réinitialiser tous les paramètres aux valeurs par défaut ?',
+    confirmLabel: 'Réinitialiser',
+  });
+  if (!ok) return;
   localStorage.setItem('app-theme', 'theme-dark');
-  document.body.className = 'theme-dark';
+  window.applyTheme('theme-dark');
   await window.api.saveConfig({
     scrapeSpeed: 'moyen',
     pageDelayMs: 1000,
@@ -413,18 +462,18 @@ resetSettingsBtn.addEventListener('click', async () => {
     logRetentionDays: 7,
   });
   applySettingsToUI({ scrapeSpeed: 'moyen', pageDelayMs: 1000, headless: true, includeSellerData: true, autoCleanHarDays: 7, autoCleanJobsDays: 0, logRetentionDays: 7 });
-  alert('Paramètres réinitialisés.');
+  showToast('Paramètres réinitialisés.', 'success');
 });
 
 // Start / Stop
 startBtn.addEventListener('click', () => {
   if (isOffline) {
-    alert('📶 Mode hors-ligne actif. Vous pouvez consulter les jobs déjà scrapés dans l\'onglet Historique, mais le scraping nécessite une connexion à Leboncoin.');
+    showToast('📶 Mode hors-ligne actif. Consultez les jobs déjà scrapés dans l\'onglet Historique ; le scraping nécessite une connexion à Leboncoin.', 'warn', { duration: 7000 });
     return;
   }
   const searchUrl = document.getElementById('searchUrl').value.trim();
   if (!searchUrl) {
-    alert('Veuillez entrer une URL de recherche Leboncoin valide.');
+    showToast('Veuillez entrer une URL de recherche Leboncoin valide.', 'warn');
     return;
   }
 
@@ -450,6 +499,8 @@ startBtn.addEventListener('click', () => {
   // (aucun code ne le masquait) et donnait une fausse alerte sur les runs OK.
   const structureWarningEl = document.getElementById('structureWarning');
   if (structureWarningEl) structureWarningEl.classList.add('hidden');
+  // Masque aussi le bandeau d'erreur actionnable du run précédent.
+  hideScrapeError();
 
   window.api.startScraping(config);
 });
@@ -457,6 +508,15 @@ startBtn.addEventListener('click', () => {
 stopBtn.addEventListener('click', () => {
   window.api.stopScraping();
   stopBtn.disabled = true;
+});
+
+// Bandeau d'erreur : bouton « Voir les logs » → bascule sur l'onglet Logs,
+// bouton fermer → masque le bandeau. Câblés une seule fois ici.
+document.getElementById('scrapeErrorLogsBtn')?.addEventListener('click', () => {
+  document.querySelector('[data-tab="tab-logs"]')?.click();
+});
+document.getElementById('scrapeErrorCloseBtn')?.addEventListener('click', () => {
+  hideScrapeError();
 });
 
 window.api.onProgress(({ percent, status, eta }) => {
@@ -485,6 +545,16 @@ window.api.onStatusChange(({ state, message }) => {
     // des autres (ils se rafraîchiront au prochain clic sur leur onglet).
     if (state === 'completed') {
       refreshActiveDataTab();
+    }
+
+    // Bandeau d'erreur actionnable : un échec affiche un message persistant
+    // avec accès direct aux logs (au lieu d'un alert() transitoire).
+    if (state === 'error') {
+      showScrapeError({
+        type: 'error',
+        title: 'Erreur de scraping',
+        message: message || 'Le scraping a échoué. Consultez les logs pour le détail.',
+      });
     }
   }
   // Transmet au widget flottant (si ouvert)

@@ -20,6 +20,70 @@ if (process.env.NODE_ENV === 'production' || app.isPackaged) {
   const browsersPath = path.join(process.resourcesPath, 'browsers');
   if (fs.existsSync(browsersPath)) {
     process.env.PLAYWRIGHT_BROWSERS_PATH = browsersPath;
+  } else {
+    console.error(`⚠️ Dossier des navigateurs Playwright introuvable : ${browsersPath} — le scraping échouera.`);
+  }
+}
+
+/**
+ * Migration du dossier userData d'Electron après le renommage « Vendra ».
+ *
+ * Electron dérive userData du nom TECHNIQUE de l'application. Ce nom reste
+ * « Leboncoin Scraper Pro » (package.json → productName) pour préserver
+ * l'identité de l'installeur et les mises à jour automatiques ; seul
+ * l'affichage est « Vendra ». La migration est donc défensive : elle ne
+ * s'active que si le nom technique devient réellement « Vendra », et déplace
+ * alors les préférences existantes (user-settings.json), favoris, presets et
+ * thème (localStorage) sans les perdre.
+ *
+ * On RENOMME l'ancien dossier vers le nouveau (aucune copie, aucune
+ * suppression) UNIQUEMENT si le nouveau n'existe pas encore. En cas d'échec
+ * (dossier verrouillé, droits), on continue sans migration : la compatibilité
+ * prime, l'application reste fonctionnelle avec des réglages par défaut.
+ */
+function migrateUserDataDir() {
+  try {
+    const target = app.getPath('userData');
+    // Ne jamais déplacer le userData d'une AUTRE identité technique. Tant que
+    // productName reste « Leboncoin Scraper Pro » (auto-updates), le chemin est
+    // déjà le bon et cette migration est un no-op. Elle ne s'active que si le
+    // nom technique devient réellement « Vendra ».
+    if (path.basename(target) !== 'Vendra') return;
+    if (fs.existsSync(target)) return;
+    const parent = path.dirname(target);
+    const legacyNames = ['Leboncoin Scraper Pro', 'leboncoin-scraper-app'];
+    for (const name of legacyNames) {
+      const legacy = path.join(parent, name);
+      if (legacy !== target && fs.existsSync(legacy)) {
+        fs.renameSync(legacy, target);
+        console.log('[Vendra] userData migré : ' + legacy + ' -> ' + target);
+        return;
+      }
+    }
+  } catch (err) {
+    console.warn('[Vendra] Migration userData impossible (non bloquant) : ' + err.message);
+  }
+}
+migrateUserDataDir();
+
+/**
+ * Vérifie que le Chromium embarqué (Chrome for Testing) est présent et
+ * exécutable, et renvoie un diagnostic clair en cas d'absence. Empêche le
+ * message cryptique « Executable doesn't exist » au premier chromium.launch().
+ * @returns {{ok:boolean, path?:string, error?:string}}
+ */
+function checkEmbeddedChromium() {
+  try {
+    const { chromium } = require('playwright');
+    const exe = chromium.executablePath();
+    if (exe && fs.existsSync(exe)) return { ok: true, path: exe };
+    return {
+      ok: false,
+      error: `Chromium Playwright introuvable (chemin attendu : ${exe || 'inconnu'}). `
+        + `PLAYWRIGHT_BROWSERS_PATH=${process.env.PLAYWRIGHT_BROWSERS_PATH || '(non défini)'}.`,
+    };
+  } catch (err) {
+    return { ok: false, error: `Impossible de localiser Playwright/Chromium : ${err.message}` };
   }
 }
 
@@ -56,7 +120,7 @@ function createWidgetWindow() {
     alwaysOnTop: true,
     skipTaskbar: true,
     transparent: false,
-    title: 'Widget Scraper',
+    title: 'Vendra — Widget',
     webPreferences: {
       preload: path.join(__dirname, 'widgetPreload.js'),
       contextIsolation: true,
@@ -108,7 +172,7 @@ function createWindow() {
     height: 750,
     minWidth: 900,
     minHeight: 650,
-    title: 'Leboncoin Scraper Pro',
+    title: 'Vendra',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -146,10 +210,21 @@ function createWindow() {
     }
   });
 
+  // Refus par défaut de TOUTES les permissions navigateur (géolocalisation,
+  // caméra, micro, notifications, presse-papiers en lecture, etc.). Seule
+  // l'écriture dans le presse-papiers est autorisée : le bouton « Copier » des
+  // logs en a besoin. Sans handler explicite, Electron accorde certaines
+  // permissions par défaut.
+  const clipboardWriteOnly = (_wc, perm) => perm === 'clipboard-sanitized-write';
+  mainWindow.webContents.session.setPermissionRequestHandler((wc, perm, cb) => cb(clipboardWriteOnly(wc, perm)));
+  mainWindow.webContents.session.setPermissionCheckHandler(clipboardWriteOnly);
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+
 }
+
 
 // Single-instance lock : empêche plusieurs instances concurrentes (qui se
 // battraient pour la session globale et les fichiers de job).
@@ -169,6 +244,16 @@ if (!gotSingleLock) {
 
 app.whenReady().then(() => {
   console.log('✅ Electron app ready !');
+  // Préflight Chromium : si le navigateur embarqué manque (installeur tronqué,
+  // antivirus, extraction incomplète), on le signale immédiatement au lieu de
+  // laisser échouer le premier scraping avec « Executable doesn't exist ».
+  const chromiumCheck = checkEmbeddedChromium();
+  if (!chromiumCheck.ok) {
+    console.error(`❌ Préflight Chromium : ${chromiumCheck.error}`);
+    logger.error(`Préflight Chromium échoué : ${chromiumCheck.error}`);
+  } else {
+    logger.info(`Préflight Chromium OK : ${chromiumCheck.path}`);
+  }
   // Enregistre les handlers IPC UNE SEULE FOIS (évite "second handler" au
   // recréation de fenêtre). Le getter permet de toujours cibler la fenêtre
   // courante même après recréation.

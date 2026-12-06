@@ -1,6 +1,6 @@
-# Guide Utilisateur — Leboncoin Scraper Pro
+# Guide Utilisateur — Vendra
 
-Ce guide vous accompagne pas à pas dans l'utilisation de **Leboncoin Scraper Pro**, l'outil de scraping desktop pour [Leboncoin.fr](https://www.leboncoin.fr).
+Ce guide vous accompagne pas à pas dans l'utilisation de **Vendra**, l'outil de scraping desktop pour [Leboncoin.fr](https://www.leboncoin.fr).
 
 ---
 
@@ -11,17 +11,17 @@ Ce guide vous accompagne pas à pas dans l'utilisation de **Leboncoin Scraper Pr
 2. Double-cliquez sur le `.exe` et suivez l'assistant :
    - Choisissez le dossier d'installation.
    - Un raccourci bureau et une entrée dans le menu démarrer sont créés automatiquement.
-3. Lancez **Leboncoin Scraper Pro** depuis le raccourci.
+3. Lancez l'application depuis le raccourci : la fenêtre s'appelle **Vendra** (le nom technique de l'installeur reste `Leboncoin Scraper Pro` pour préserver les mises à jour).
 
 > Aucun prérequis : vous n'avez pas besoin d'installer Node.js, npm ou quoi que ce soit d'autre. Le navigateur Chromium est embarqué dans l'installeur.
 
 ### Version portable
 La version portable (`Leboncoin-Scraper-Pro-Portable-x.x.x.exe`) ne nécessite aucune installation :
-1. Décompressez l'archive dans un dossier de votre choix.
-2. Lancez l'exécutable.
+1. Placez l'exécutable dans un dossier de votre choix.
+2. Lancez-le directement.
 
 ### Emplacement des données
-- **Version installée** : `Documents/Leboncoin Scraper Pro/`
+- **Version installée** : `Documents/Vendra/`
 - **Version portable / dev** : dossier `output/` à côté de l'exécutable.
 
 ---
@@ -145,15 +145,48 @@ Ouvrez l'onglet **Stats** (icône 📊 dans la sidebar) pour visualiser les stat
 - **Top 10 Villes** (barres)
 - **Modes de transaction** (camembert — basé sur `deliveryType`)
 
-### Carte interactive
-- **Carte Leaflet** avec marqueurs pour chaque annonce géolocalisée.
-- Filtre « Remise en main propre uniquement ».
-- Géocodage via l'API Gouv France (cache LocalStorage, timeout 10s).
-- Déduplication des annonces par id.
+> La carte géographique dispose désormais de sa propre page (voir section 7).
 
 ---
 
-## 7. Historique
+## 7. Carte interactive
+
+Ouvrez l'onglet **Carte** (icône 🗺️ dans la sidebar).
+
+### Sélection et filtres
+- **Session** : choisissez une session précise ou « Tous les scrapings combinés ».
+- **Remise en main propre uniquement** : ne conserve que les annonces `main_propre` ou `les_deux`.
+- **Prix minimum / maximum** : filtres numériques cumulables.
+
+### Affichage
+- Marqueurs Leaflet pour chaque ville géocodée via l'API Gouv France (cache local, timeout 10 s).
+- **Regroupement** automatique des marqueurs proches au-delà de 250 points.
+- **Recentrer** replace la vue sur l'ensemble des points affichés.
+- Chaque marqueur indique le nombre d'annonces de la commune, le titre, le prix, le mode de remise et un lien vers l'annonce ou sa fiche.
+- Les annonces sans ville/code postal exploitable sont ignorées (aucune coordonnée inventée) et comptées dans le message d'état.
+
+---
+
+## 8. Évolution des prix
+
+Ouvrez l'onglet **Évolution** (icône 📈 dans la sidebar).
+
+### Importer l'historique
+- Cliquez sur **Importer les sessions existantes** : Vendra relit les jobs déjà présents sur le disque et les ingère dans la base historique. L'opération est idempotente (aucun doublon) et ne relance aucun scraping.
+- Chaque observation est datée par la date réelle du job ; aucune date n'est inventée.
+
+### Produits et rapprochements
+- Vendra reconnaît les annonces qui décrivent le même produit (référence, marque, famille, unités, état, type d'offre) et refuse les modèles incompatibles (par ex. 9600 vs 9600X).
+- La file **Rapprochements à vérifier** liste les correspondances incertaines : vous pouvez **confirmer**, **créer une identité provisoire** ou **déclarer différent**.
+
+### Statistiques et graphiques
+- Prix médian, prix moyen, volume et fourchette par produit.
+- Série temporelle (jour / semaine / mois) avec graphique adapté au thème.
+- Fiche produit : annonces incluses, annonces exclues, alias et historique.
+
+---
+
+## 9. Historique
 
 ### Onglet Historique
 Ouvrez l'onglet **Historique** (icône 📁 dans la sidebar) pour consulter tous les jobs passés.
@@ -170,12 +203,12 @@ Dans les **Paramètres**, vous pouvez activer :
 
 ---
 
-## 8. Paramètres
+## 10. Paramètres
 
 Ouvrez les **Paramètres** (icône ⚙️ dans l'en-tête) pour configurer l'application.
 
 ### Thème
-13 thèmes disponibles (aperçu temps réel) : Dark, Light, OLED, Violet, Green, Sunset, Carbon, Rose, Amber, Mint, Slate, Crimson, Nordic.
+3 thèmes disponibles (aperçu temps réel) : Sombre, Clair, Graphite.
 
 ### Vitesse de scraping
 - **Moyen** : 10 parallèles, 0,5-1s entre les requêtes.
@@ -194,7 +227,7 @@ Bouton **Réinitialiser** pour revenir aux valeurs par défaut.
 
 ---
 
-## 9. Exports
+## 11. Exports
 
 ### Formats disponibles
 Deux formats d'export sont générés automatiquement à la fin de chaque job :
@@ -208,7 +241,7 @@ Deux formats d'export sont générés automatiquement à la fin de chaque job :
 
 ### Filtrage par profil
 Le contenu des exports dépend du **profil** choisi au moment du scraping :
-- **Profil Défaut** : 13 champs essentiels.
+- **Profil Défaut** : 14 champs essentiels (dont les URLs des photos).
 - **Profil Maximum** : toutes les données disponibles.
 - **Profil Personnalisé** : uniquement les champs sélectionnés.
 

@@ -46,6 +46,9 @@ function setupIpcHandlers(getMainWindow) {
     try {
       if (activeCapturer) activeCapturer.stop();
     } catch { /* shutdown best-effort */ }
+    try {
+      require('../services/history/priceHistoryService').resetService();
+    } catch { /* base historique déjà fermée ou indisponible */ }
   }
 
   const settings = loadSettings();
@@ -64,6 +67,52 @@ function setupIpcHandlers(getMainWindow) {
   const sendLog = (data) => { const w = getWin(); if (w) w.webContents.send('log', data); };
   const sendProgress = (data) => { const w = getWin(); if (w) w.webContents.send('progress', data); };
   const sendStatus = (status) => { const w = getWin(); if (w) w.webContents.send('status', status); };
+
+  // Lit annonces.json (checksum) et renvoie les annonces valides, ou null.
+  // On ne compte JAMAIS un fichier corrompu (checksum invalide → null).
+  function readValidAds(resultsDir) {
+    const jsonPath = path.join(resultsDir, 'annonces.json');
+    if (!fs.existsSync(jsonPath)) return null;
+    try {
+      const { data: ads, valid } = readWithChecksum(jsonPath);
+      return valid && Array.isArray(ads) && ads.length > 0 ? ads : null;
+    } catch { return null; }
+  }
+
+  // Ingestion des annonces dans la base historique « Évolution des prix ».
+  // Isolée : une erreur du moteur historique ne fait JAMAIS échouer la collecte.
+  // Métadonnées de session (statut/durée) : fichier purement informatif, sans
+  // incidence sur la capture ou l'extraction. Une erreur d'écriture est
+  // journalisée mais ne doit jamais faire échouer le job.
+  function writeJobReport(resultsDir, data) {
+    try {
+      fs.mkdirSync(resultsDir, { recursive: true });
+      fs.writeFileSync(path.join(resultsDir, 'report.json'), JSON.stringify(data, null, 2), 'utf8');
+    } catch (reportErr) {
+      sendLog({ level: 'warn', message: `[job:start] report.json non écrit : ${reportErr.message}` });
+    }
+  }
+
+  function ingestHistory(ads, jobId) {
+    if (!Array.isArray(ads) || ads.length === 0) return;
+    try {
+      const { getService } = require('../services/history/priceHistoryService');
+      const histService = getService();
+      const ingestResult = histService.ingest(ads, {
+        sourceJob: jobId || null,
+        observedAt: new Date().toISOString(),
+      });
+      if (ingestResult.ok) {
+        const s = ingestResult.summary;
+        sendLog({ level: 'info', message: `[historique] ${s.processed} annonce(s) ingérée(s) — ${s.linked} associée(s), ${s.pending} incertaine(s), ${s.rejected} exclue(s), ${s.pricesExcluded} prix écarté(s).` });
+        if (s.errors > 0) sendLog({ level: 'warn', message: `[historique] ${s.errors} annonce(s) non traitée(s) par le moteur (isolées, sans impact sur le job).` });
+      } else {
+        sendLog({ level: 'warn', message: `[historique] ingestion ignorée : ${ingestResult.error}` });
+      }
+    } catch (histErr) {
+      sendLog({ level: 'warn', message: `[historique] moteur indisponible (${histErr.message}) — le scraping reste valide.` });
+    }
+  }
 
   // ─── Suivi de session pour le résumé de fin de scraping ────────────────────
   // Les compteurs sont incrémentés au fil du job (via l'écoute des logs du
@@ -148,6 +197,7 @@ function setupIpcHandlers(getMainWindow) {
     sendLog({ level: 'debug', message: `[job:start] Dossiers — jobDir=${jobDir} | harPath=${harPath} | resultsDir=${resultsDir}` });
 
     let stoppedEarly = false;
+    const jobStartedAt = Date.now();
 
     try {
       sendStatus({ state: 'capturing', message: 'Capture HAR automatique en cours...' });
@@ -265,7 +315,23 @@ function setupIpcHandlers(getMainWindow) {
         throw Object.assign(new Error('Scraping annulé par l\'utilisateur.'), { _cancelled: true });
       }
 
+      // Métadonnées de session lues par l'historique (statut, durée). Écrites
+      // après le pipeline : aucune incidence sur la capture ni l'extraction.
+      writeJobReport(resultsDir, {
+        exitCode: pipelineExit,
+        partial: !!stoppedEarly,
+        finishedAt: new Date().toISOString(),
+        performance: {
+          totalMs: Date.now() - t0Total,
+          captureMs: harElapsed,
+          pipelineMs: Date.now() - t0Pipeline,
+        },
+      });
+
       const jsonPath = path.join(resultsDir, 'annonces.json');
+      // Annonces retenues pour l'ingestion dans la base historique. Renseigné
+      // uniquement si annonces.json est lisible et valide.
+      let adsToIngest = null;
 
       if (fs.existsSync(jsonPath)) {
         // Lecture via checksum : le pipeline écrit annonces.json avec
@@ -281,9 +347,15 @@ function setupIpcHandlers(getMainWindow) {
           sessionStats.adsKept = ads.length;
           if (sessionStats.adsFound === 0) sessionStats.adsFound = ads.length;
           sendLog({ level: 'debug', message: `[job:start] annonces.json lu : ${summarizeAds(ads)}.` });
+          adsToIngest = ads;
         }
       } else {
         sendLog({ level: 'warn', message: `[job:start] annonces.json introuvable après pipeline : ${jsonPath} — le scraping a peut-être échoué silencieusement.` });
+      }
+
+      // Alimente la base historique avec les annonces déjà collectées.
+      if (adsToIngest && adsToIngest.length > 0) {
+        ingestHistory(adsToIngest, path.basename(jobDir));
       }
 
       const latestJob = JobHistoryManager.getLatestJob();
@@ -312,6 +384,13 @@ function setupIpcHandlers(getMainWindow) {
       if (err && err._cancelled) {
         // Annulation utilisateur : état dédié (« cancelled »), distinct d'un
         // succès et d'une erreur. Le renderer réactive les boutons.
+        writeJobReport(resultsDir, {
+          exitCode: 130,
+          partial: true,
+          cancelled: true,
+          finishedAt: new Date().toISOString(),
+          performance: { totalMs: Date.now() - jobStartedAt },
+        });
         sendLog({ level: 'warn', message: `⏹️ ${err.message}` });
         sendSessionSummary();
         sendStatus({ state: 'cancelled', message: 'Scraping annulé par l\'utilisateur.' });
@@ -319,6 +398,21 @@ function setupIpcHandlers(getMainWindow) {
         sendLog({ level: 'error', message: `❌ Erreur : ${err.message}` });
         sendLog({ level: 'debug', message: `[job:start] Détail erreur fatale : ${describeError(err)}` });
         sessionStats.errors++;
+        writeJobReport(resultsDir, {
+          exitCode: 1,
+          partial: true,
+          error: String(err.message || 'Erreur inconnue').slice(0, 500),
+          finishedAt: new Date().toISOString(),
+          performance: { totalMs: Date.now() - jobStartedAt },
+        });
+        // Résultats partiels : le pipeline écrit annonces.json avant la phase
+        // d'enrichissement. Les annonces déjà extraites restent valides et
+        // alimentent l'historique même si l'enrichissement a échoué.
+        const partialAdsList = readValidAds(resultsDir);
+        if (partialAdsList) {
+          sessionStats.adsKept = partialAdsList.length;
+          ingestHistory(partialAdsList, path.basename(jobDir));
+        }
         sendSessionSummary();
         sendStatus({ state: 'error', message: `Erreur : ${err.message}` });
       }
@@ -396,6 +490,27 @@ function setupIpcHandlers(getMainWindow) {
 
   ipcMain.handle('config:save', async (event, patch) => {
     return saveSettings(patch);
+  });
+
+  // 💾 Export des logs de session vers un fichier texte (dans BASE_OUT_DIR/logs).
+  // Le renderer envoie le texte déjà formaté ; le main choisit le chemin (jamais
+  // fourni par le renderer) pour éviter toute écriture arbitraire.
+  ipcMain.handle('logs:export', async (event, text) => {
+    try {
+      const rawText = typeof text === 'string' ? text : '';
+      if (!rawText.trim()) return { ok: false, error: 'Aucun log à exporter.' };
+      if (rawText.length > 5 * 1024 * 1024) return { ok: false, error: 'Export trop volumineux (max 5 Mo).' };
+      // Masque les identifiants éventuellement présents dans une URL de proxy.
+      const safeText = rawText.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***:***@');
+      const logsDir = path.join(BASE_OUT_DIR, 'logs');
+      fs.mkdirSync(logsDir, { recursive: true });
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      const outPath = path.join(logsDir, `session-export-${ts}.log`);
+      fs.writeFileSync(outPath, safeText, 'utf8');
+      return { ok: true, path: outPath };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
   });
 
   // 🔐 Secrets chiffrés (clés API stockées via safeStorage, pas en clair)
@@ -487,6 +602,35 @@ function setupIpcHandlers(getMainWindow) {
     }
   });
 
+  // 📂 Ouvre le dossier de RÉSULTATS d'une session de scraping précise.
+  // Sécurité : le chemin n'est PAS fourni par le renderer. On ne transmet qu'un
+  // identifiant de job (validé au format job-<timestamp>), puis on reconstruit
+  // et on vérifie le chemin côté main (anti path-traversal).
+  const JOB_ID_RE = /^job-[a-zA-Z0-9-]+$/;
+  ipcMain.handle('job:openSessionFolder', async (event, jobId) => {
+    try {
+      if (typeof jobId !== 'string' || !JOB_ID_RE.test(jobId) || jobId.includes('..')) {
+        return { success: false, error: 'Identifiant de session invalide.' };
+      }
+      const jobPath = path.join(JOBS_DIR, jobId);
+      const resolved = path.resolve(jobPath);
+      const baseResolved = path.resolve(JOBS_DIR);
+      if (resolved !== baseResolved && !resolved.startsWith(baseResolved + path.sep)) {
+        return { success: false, error: 'Chemin non autorisé.' };
+      }
+      if (!fs.existsSync(jobPath)) {
+        return { success: false, error: 'Le dossier de cette session n\'existe plus (session supprimée ou déplacée).' };
+      }
+      const resultsDir = path.join(jobPath, 'results');
+      const target = fs.existsSync(resultsDir) ? resultsDir : jobPath;
+      const errStr = await FileManager.openFolder(target);
+      if (errStr) return { success: false, error: errStr };
+      return { success: true, path: target };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('file:openFile', async (event, filePath) => {
     try {
       if (!isPathAllowed(filePath)) return { success: false, error: 'Chemin non autorisé.' };
@@ -511,6 +655,113 @@ function setupIpcHandlers(getMainWindow) {
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
+    }
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 📈 ÉVOLUTION DES PRIX — handlers IPC
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Le renderer ne reçoit jamais d'accès direct à la base : il appelle ces
+  // handlers, qui valident les entrées et délèguent à la façade.
+  const { getService: getPriceHistoryService } = require('../services/history/priceHistoryService');
+
+  function sanitizeHistoryOpts(raw) {
+    const o = (raw && typeof raw === 'object') ? raw : {};
+    const intInRange = (v, min, max, def) => {
+      const n = parseInt(v, 10);
+      return Number.isFinite(n) && n >= min && n <= max ? n : def;
+    };
+    const out = {
+      limit: intInRange(o.limit, 1, 500, 50),
+      offset: intInRange(o.offset, 0, 1000000, 0),
+      granularity: ['day', 'week', 'month'].includes(o.granularity) ? o.granularity : 'day',
+    };
+    if (typeof o.q === 'string' && o.q.trim() !== '') out.q = o.q.trim().slice(0, 120);
+    if (typeof o.family === 'string' && o.family.trim() !== '') out.family = o.family.trim().slice(0, 60);
+    if (o.days != null) out.days = intInRange(o.days, 0, 3650, 30);
+    return out;
+  }
+
+  ipcMain.handle('history:stats', async () => {
+    try {
+      const svc = getPriceHistoryService();
+      if (!svc.isReady()) {
+        return { ok: false, error: svc.lastError ? svc.lastError.message : 'Base historique indisponible.', counts: null };
+      }
+      return svc.stats();
+    } catch (err) {
+      return { ok: false, error: err.message, counts: null };
+    }
+  });
+
+  ipcMain.handle('history:bootstrap', async () => {
+    try {
+      const svc = getPriceHistoryService();
+      const res = svc.bootstrapFromExistingJobs();
+      if (!res.ok) return res;
+      sendLog({ level: 'info', message: `[historique] amorçage depuis ${res.jobs} session(s) : ${res.ads} annonce(s) traitée(s).` });
+      return { ...res, ...svc.stats() };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('history:listProducts', async (event, rawOpts) => {
+    try {
+      const svc = getPriceHistoryService();
+      if (!svc.isReady()) return { ok: false, error: svc.lastError ? svc.lastError.message : 'Base historique indisponible.', products: [] };
+      return svc.listProducts(sanitizeHistoryOpts(rawOpts));
+    } catch (err) {
+      return { ok: false, error: err.message, products: [] };
+    }
+  });
+
+  ipcMain.handle('history:productDetail', async (event, productId, rawOpts) => {
+    try {
+      const id = parseInt(productId, 10);
+      if (!Number.isFinite(id) || id <= 0) return { ok: false, error: 'Identifiant de produit invalide.' };
+      const svc = getPriceHistoryService();
+      if (!svc.isReady()) return { ok: false, error: svc.lastError ? svc.lastError.message : 'Base historique indisponible.' };
+      return svc.getProductDetail(id, sanitizeHistoryOpts(rawOpts));
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('history:listPending', async (event, rawOpts) => {
+    try {
+      const svc = getPriceHistoryService();
+      if (!svc.isReady()) return { ok: false, error: svc.lastError ? svc.lastError.message : 'Base historique indisponible.', pending: [] };
+      return svc.listPending(sanitizeHistoryOpts(rawOpts));
+    } catch (err) {
+      return { ok: false, error: err.message, pending: [] };
+    }
+  });
+
+  const CORRECTION_ACTIONS = new Set(['confirm', 'reject', 'move', 'create']);
+  ipcMain.handle('history:correct', async (event, payload) => {
+    try {
+      const p = (payload && typeof payload === 'object') ? payload : {};
+      const adId = parseInt(p.adId, 10);
+      if (!Number.isFinite(adId) || adId <= 0) return { ok: false, error: 'Identifiant d\'annonce invalide.' };
+      const action = { type: p.action };
+      if (!CORRECTION_ACTIONS.has(action.type)) return { ok: false, error: 'Action de correction inconnue.' };
+      if (p.productId != null) {
+        const pid = parseInt(p.productId, 10);
+        if (!Number.isFinite(pid) || pid <= 0) return { ok: false, error: 'Identifiant de produit cible invalide.' };
+        action.productId = pid;
+      }
+      if (action.type === 'move' && action.productId == null) {
+        return { ok: false, error: 'Un produit cible est requis pour un déplacement.' };
+      }
+      const note = typeof p.note === 'string' ? p.note.slice(0, 500) : null;
+      const svc = getPriceHistoryService();
+      if (!svc.isReady()) return { ok: false, error: svc.lastError ? svc.lastError.message : 'Base historique indisponible.' };
+      const res = svc.correct(adId, action, { note });
+      if (res.ok) sendLog({ level: 'info', message: `[historique] association corrigée manuellement (annonce ${adId}, action ${action.type}).` });
+      return res;
+    } catch (err) {
+      return { ok: false, error: err.message };
     }
   });
 
