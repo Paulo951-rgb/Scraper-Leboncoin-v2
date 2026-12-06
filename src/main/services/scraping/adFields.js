@@ -61,32 +61,6 @@ function extractDescription(raw, opts = {}) {
 }
 
 /**
- * Convertit une chaîne de prix en nombre.
- *
- * `parseFloat` seul est FAUX sur les formats français : `parseFloat('1 250 €')`
- * renvoie `1` et `parseFloat('1.299,99')` renvoie `1.299` (arrêt au premier
- * séparateur non numérique). Leboncoin expose des prix numériques, mais des
- * variantes textuelles apparaissent selon la source ; sans normalisation le
- * prix extrait était tronqué (perte silencieuse de données). Convention
- * identique à `AdStats` et au renderer : espaces retirés, `.` = séparateur de
- * milliers, `,` = séparateur décimal.
- *
- * @param {*} raw
- * @returns {number} nombre fini, ou NaN si non convertible
- */
-function parsePriceString(raw) {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
-  if (raw == null) return NaN;
-  const normalized = String(raw)
-    .replace(/\s/g, '')
-    .replace(/\./g, '')
-    .replace(',', '.')
-    .replace(/[^\d.-]/g, '');
-  if (normalized === '' || normalized === '-' || normalized === '.') return NaN;
-  return parseFloat(normalized);
-}
-
-/**
  * Extraction du prix (valeur numérique).
  * Renvoie un nombre ou null.
  */
@@ -97,18 +71,18 @@ function extractPrice(raw, opts = {}) {
   if (Array.isArray(raw.price) && raw.price.length > 0) {
     const first = raw.price[0];
     if (first && typeof first === 'object' && first.value != null) {
-      const n = parsePriceString(first.value);
+      const n = parseFloat(first.value);
       if (!Number.isNaN(n)) return n;
     } else if (typeof first === 'number') return first;
     else if (typeof first === 'string') {
-      const n = parsePriceString(first);
+      const n = parseFloat(first);
       if (!Number.isNaN(n)) return n;
     }
   } else if (typeof raw.price === 'object' && raw.price.value != null) {
-    const n = parsePriceString(raw.price.value);
+    const n = parseFloat(raw.price.value);
     if (!Number.isNaN(n)) return n;
   } else {
-    const n = parsePriceString(raw.price);
+    const n = parseFloat(raw.price);
     if (!Number.isNaN(n)) return n;
   }
   // Si price est présent mais qu'on n'a pas pu le convertir → structure inattendue.
@@ -228,25 +202,12 @@ function extractPhotos(raw, opts = {}) {
     // images est un objet mais sans urls array → structure potentiellement changée.
     onError({ code: 'EXTRACTOR_PHOTOS_FAILED', message: 'Champ images présent mais structure inattendue (ni array ni {urls:[]})' });
   }
-  // Déduplication en conservant l'ordre : une même URL répétée dans la réponse
-  // ne doit pas gonfler photosCount ni dupliquer la galerie. Toutes les URL
-  // uniques réellement fournies sont conservées (aucune troncature).
-  const seen = new Set();
-  const unique = [];
-  for (const u of urls) {
-    const key = u.trim();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(u);
-  }
-  return { count: unique.length, urls: unique };
+  return { count: urls.length, urls };
 }
 
 /**
  * Extraction du vendeur.
- * Renvoie { nom, type, id, note, nombreAvis, urlProfil, ancienneteJours }.
- * `ancienneteJours` est conservé en interne (diagnostic) mais n'est plus un
- * champ exportable ni affiché (retiré du modèle d'export utilisateur).
+ * Renvoie { nom, type, id, note, urlProfil, ancienneteJours }.
  */
 function extractSeller(raw, opts = {}) {
   const onError = opts.onError || (() => {});
@@ -260,8 +221,6 @@ function extractSeller(raw, opts = {}) {
     typeof seller.name === 'string' ? seller.name : null,
     typeof store.name === 'string' ? store.name : null,
     raw?.owner_name,
-    raw?.seller_name,
-    typeof raw?.store_name === 'string' ? raw.store_name : null,
     null
   );
   // Si owner existe mais sans name ni store_name → possible changement de structure.
@@ -269,7 +228,7 @@ function extractSeller(raw, opts = {}) {
     onError({ code: 'EXTRACTOR_SELLER_NAME_FAILED', message: 'Champ owner.name absent alors que owner existe' });
   }
 
-  const id = firstNonNull(owner.user_id, owner.id, seller.id, store.id, raw?.user_id, raw?.owner_id, null);
+  const id = firstNonNull(owner.user_id, owner.id, seller.id, store.id, raw?.user_id, null);
   // Si owner existe avec un user_id attendu mais absent → possible changement de structure.
   if (!id && raw?.owner && typeof raw.owner === 'object' && !raw.owner.user_id && !raw.owner.id) {
     onError({ code: 'EXTRACTOR_SELLER_ID_FAILED', message: 'Champ owner.user_id absent alors que owner existe' });
@@ -295,42 +254,16 @@ function extractSeller(raw, opts = {}) {
   }
 
   let nombreAvis = null;
-  const countVal = firstNonNull(
-    owner.nb_ratings, owner.ratings_count, owner.rating_count, owner.nbReviews, owner.review_count, owner.nb_reviews,
-    owner.reviews_count, owner.total_ratings, owner.feedback_count,
-    seller.nb_ratings, seller.ratings_count, seller.nb_reviews, seller.review_count,
-    raw?.seller_rating_count, raw?.nb_ratings, raw?.nb_reviews, raw?.review_count, raw?.ratings_count,
-    null
-  );
+  const countVal = firstNonNull(owner.nb_ratings, owner.ratings_count, owner.rating_count, owner.nbReviews, owner.review_count, seller.nb_ratings, raw?.seller_rating_count, raw?.nb_ratings, null);
   if (countVal !== null) {
     const c = parseInt(countVal, 10);
     if (!Number.isNaN(c) && c >= 0) nombreAvis = c;
   }
 
-  // URL du profil vendeur. Leboncoin expose plusieurs variantes selon la
-  // source (liste vs page de détail) : owner.profile_url, owner.url, seller.url,
-  // store.url, owner.web_url, owner.shop_url, owner.profile, owner.href.
-  const urlProfil = firstNonNull(
-    owner.profile_url, owner.web_url, owner.shop_url, owner.url, owner.profile, owner.href,
-    seller.profile_url, seller.url, seller.href,
-    store.profile_url, store.url, store.href,
-    raw?.owner_url, raw?.profile_url, raw?.seller_url,
-    null
-  );
+  const urlProfil = firstNonNull(owner.profile_url, owner.url, seller.url, store.url, null);
 
-  // Ancienneté du compte vendeur. On cherche une date de création/inscription
-  // réellement exposée par Leboncoin (owner.member_since / registration_date /
-  // since / creation_date / account_creation_date / inscription_date / since_date).
-  // Aucune URL de profil n'est fabriquée et aucune date n'est inventée : si la
-  // donnée est absente, on conserve null.
   let ancienneteJours = null;
-  const memberSince = firstNonNull(
-    owner.member_since, owner.registration_date, owner.since, owner.creation_date,
-    owner.account_creation_date, owner.inscription_date, owner.since_date, owner.created_at,
-    seller.member_since, seller.registration_date, seller.since, seller.creation_date,
-    raw?.member_since, raw?.registration_date, raw?.since, raw?.account_creation_date,
-    null
-  );
+  const memberSince = firstNonNull(owner.member_since, owner.registration_date, owner.since, seller.member_since, raw?.member_since, null);
   if (memberSince) {
     const d = new Date(memberSince);
     if (!Number.isNaN(d.getTime())) {
@@ -403,7 +336,6 @@ module.exports = {
   firstDefined,
   firstNonNull,
   extractDescription,
-  parsePriceString,
   extractPrice,
   extractTransaction,
   computeDeliveryType,

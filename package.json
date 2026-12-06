@@ -1,15 +1,13 @@
 {
-  "name": "vendra",
+  "name": "leboncoin-scraper-app",
   "version": "1.0.0",
-  "description": "Vendra — collecte et analyse locales d'annonces (Electron + Playwright)",
+  "description": "Application de scraping Leboncoin semi-automatisée",
   "main": "src/main/main.js",
-  "productName": "Vendra",
-  "appId": "com.vendra.app",
+  "productName": "Leboncoin Scraper Pro",
+  "appId": "com.leboncoin.scraper.pro",
   "scripts": {
     "start": "electron --max-old-space-size=8192 .",
     "test": "node test/regression.test.js",
-    "test:e2e": "node test/e2e.electron.test.js",
-    "coverage": "c8 node test/regression.test.js",
     "browsers": "node tools/prepare-browsers.js",
     "browsers:win": "node tools/prepare-browsers.js --platform=win",
     "icon": "python3 tools/generate-icon.py",
@@ -21,19 +19,15 @@
     "build": "electron-builder --win"
   },
   "dependencies": {
-    "playwright": "^1.64.1"
+    "playwright": "1.41.2"
   },
   "devDependencies": {
-    "c8": "^12.0.0",
-    "electron": "^44.9.0",
-    "electron-builder": "^26.15.3",
-    "extract-zip": "^2.0.1",
-    "jsdom": "^30.1.2"
+    "electron": "^28.0.0",
+    "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId": "com.vendra.app",
-    "productName": "Vendra",
-    "npmRebuild": false,
+    "appId": "com.leboncoin.scraper.pro",
+    "productName": "Leboncoin Scraper Pro",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -42,49 +36,33 @@
       "src/**/*",
       "package.json",
       "node_modules/playwright/**/*",
-      "node_modules/playwright-core/**/*",
-      "!node_modules/playwright-core/.local-browsers/**/*"
+      "node_modules/playwright-core/**/*"
     ],
     "extraResources": [
       {
         "from": "node_modules/playwright-core/.local-browsers",
         "to": "browsers",
-        "filter": [
-          "**/*"
-        ]
+        "filter": ["**/*"]
       }
     ],
     "win": {
       "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        }
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
       ],
       "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
-      "perMachine": false,
-      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Vendra",
+      "shortcutName": "Leboncoin Scraper Pro",
       "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
-      "deleteAppDataOnUninstall": false
+      "uninstallerIcon": "build/icon.ico"
     },
     "portable": {
-      "artifactName": "Vendra-Portable-${version}.exe"
+      "artifactName": "Leboncoin-Scraper-Pro-Portable-${version}.exe"
     }
   }
 }

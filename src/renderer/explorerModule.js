@@ -31,10 +31,6 @@ function _computeDeliveryTypeCompat(livraison, mainPropre) {
   return 'inconnu';
 }
 
-// Les helpers de localisation (cityOf, zipOf, locationLabel) vivent dans
-// utils.js (chargé avant ce module) et sont partagés avec l'explorateur, la
-// carte et les statistiques.
-
 // Modal Suppression & Detail
 const closeDetailModalBtn = document.getElementById('closeDetailModalBtn');
 const modalAdTitle = document.getElementById('modalAdTitle');
@@ -53,20 +49,6 @@ const modalOpenLeboncoinBtn = document.getElementById('modalOpenLeboncoinBtn');
 function matchesVerdictFilter(a, tagFilter) {
   if (tagFilter === 'FAV') return starredAds.has(String(a.id));
   return true;
-}
-
-// Met à jour le bandeau de pagination (masqué si une seule page).
-function updatePaginationUI(total, totalPages) {
-  const bar = document.getElementById('explorerPagination');
-  if (!bar) return;
-  if (!total || totalPages <= 1) { bar.classList.add('hidden'); return; }
-  bar.classList.remove('hidden');
-  const info = document.getElementById('pageInfo');
-  if (info) info.textContent = `Page ${explorerPage} / ${totalPages} — ${total} annonce(s)`;
-  const prev = document.getElementById('pagePrevBtn');
-  const next = document.getElementById('pageNextBtn');
-  if (prev) prev.disabled = explorerPage <= 1;
-  if (next) next.disabled = explorerPage >= totalPages;
 }
 
 // BASCULE DE VUE TABLEAU / GALERIE
@@ -122,26 +104,21 @@ function populateSessionDropdown(selectEl) {
 }
 
 // Écouteurs de filtrage sécurisés (Évitent tout plantage en cas d'élément absent)
-// Les champs TEXTE/nombre (frappe continue) sont débouncés : sans cela, chaque
-// touche déclenchait un filtrage complet + reconstruction innerHTML de la liste
-// (jusqu'à plusieurs milliers d'annonces) → saisie saccadée. Les <select> restent
-// immédiats (un seul événement par choix).
-const _debouncedRender = debounce(() => { explorerPage = 1; saveExplorerFilters(); renderExplorerAds(); }, 180);
-if (filterKeyword) filterKeyword.addEventListener('input', _debouncedRender);
-if (filterPriceMin) filterPriceMin.addEventListener('input', _debouncedRender);
-if (filterPriceMax) filterPriceMax.addEventListener('input', _debouncedRender);
-if (filterTagSelect) filterTagSelect.addEventListener('change', () => { explorerPage = 1; saveExplorerFilters(); renderExplorerAds(); });
-if (sortSelect) sortSelect.addEventListener('change', () => { explorerPage = 1; saveExplorerFilters(); renderExplorerAds(); });
+if (filterKeyword) filterKeyword.addEventListener('input', () => { saveExplorerFilters(); renderExplorerAds(); });
+if (filterPriceMin) filterPriceMin.addEventListener('input', () => { saveExplorerFilters(); renderExplorerAds(); });
+if (filterPriceMax) filterPriceMax.addEventListener('input', () => { saveExplorerFilters(); renderExplorerAds(); });
+if (filterTagSelect) filterTagSelect.addEventListener('change', () => { saveExplorerFilters(); renderExplorerAds(); });
+if (sortSelect) sortSelect.addEventListener('change', () => { saveExplorerFilters(); renderExplorerAds(); });
 // Filtres scraping (type de remise / type vendeur / note min / likes min / état)
-if (filterDeliveryType) filterDeliveryType.addEventListener('change', () => { explorerPage = 1; saveExplorerFilters(); renderExplorerAds(); });
-if (filterSellerType) filterSellerType.addEventListener('change', () => { explorerPage = 1; saveExplorerFilters(); renderExplorerAds(); });
-if (filterMinRating) filterMinRating.addEventListener('input', _debouncedRender);
-if (filterMinLikes) filterMinLikes.addEventListener('input', _debouncedRender);
-if (filterEtat) filterEtat.addEventListener('change', () => { explorerPage = 1; saveExplorerFilters(); renderExplorerAds(); });
+if (filterDeliveryType) filterDeliveryType.addEventListener('change', () => { saveExplorerFilters(); renderExplorerAds(); });
+if (filterSellerType) filterSellerType.addEventListener('change', () => { saveExplorerFilters(); renderExplorerAds(); });
+if (filterMinRating) filterMinRating.addEventListener('input', () => { saveExplorerFilters(); renderExplorerAds(); });
+if (filterMinLikes) filterMinLikes.addEventListener('input', () => { saveExplorerFilters(); renderExplorerAds(); });
+if (filterEtat) filterEtat.addEventListener('change', () => { saveExplorerFilters(); renderExplorerAds(); });
 
 // Changement de session : rafraîchit immédiatement tout l'explorateur (sans
 // avoir à manipuler un autre filtre pour déclencher la mise à jour).
-if (sessionSelect) sessionSelect.addEventListener('change', () => { explorerPage = 1; renderExplorerAds(); });
+if (sessionSelect) sessionSelect.addEventListener('change', () => { renderExplorerAds(); });
 
 // Sauvegarde / restauration des filtres entre les sessions
 function saveExplorerFilters() {
@@ -248,15 +225,10 @@ function renderExplorerAds() {
 
   let filtered = sourceAds.filter((a) => {
     const desc = descTextOf(a);
-    const fullText = `${a.title || ''} ${desc} ${cityOf(a)} ${zipOf(a)} ${a.vendeurNom || a.seller || ''}`.toLowerCase();
+    const fullText = `${a.title || ''} ${desc} ${a.city || ''} ${a.vendeurNom || a.seller || ''}`.toLowerCase();
     const matchesQuery = !query || fullText.includes(query);
 
-    // Prix : on normalise via priceOf (tolère les chaînes FR historiques).
-    // `parseFloat('1 250 €')` → 1 tronquait le filtre (une annonce à 1 250 €
-    // disparaissait sous un plafond de 1 300 €). Un prix absent retombe sur 0
-    // (comportement historique conservé : inclus par défaut, exclu si minP > 0).
-    const priceNum = priceOf(a);
-    const price = Number.isFinite(priceNum) ? priceNum : 0;
+    const price = typeof a.prix === 'number' ? a.prix : (typeof a.price === 'number' ? a.price : parseFloat(a.price) || 0);
     const matchesPrice = price >= minP && price <= maxP;
 
     const matchesTag = matchesVerdictFilter(a, tagFilter);
@@ -291,9 +263,9 @@ function renderExplorerAds() {
   });
 
   if (sortMode === 'PRICE_ASC') {
-    filtered.sort((a, b) => (Number.isFinite(priceOf(a)) ? priceOf(a) : 0) - (Number.isFinite(priceOf(b)) ? priceOf(b) : 0));
+    filtered.sort((a, b) => ((a.prix ?? a.price) || 0) - ((b.prix ?? b.price) || 0));
   } else if (sortMode === 'PRICE_DESC') {
-    filtered.sort((a, b) => (Number.isFinite(priceOf(b)) ? priceOf(b) : 0) - (Number.isFinite(priceOf(a)) ? priceOf(a) : 0));
+    filtered.sort((a, b) => ((b.prix ?? b.price) || 0) - ((a.prix ?? a.price) || 0));
   } else if (sortMode === 'RATING_DESC') {
     filtered.sort((a, b) => (noteOf(b) ?? -1) - (noteOf(a) ?? -1));
   } else if (sortMode === 'LIKES_DESC') {
@@ -309,22 +281,14 @@ function renderExplorerAds() {
   if (filtered.length === 0) {
     adsTableBody.innerHTML = '<tr><td colspan="8" class="text-center">Aucune annonce ne correspond à votre recherche</td></tr>';
     adsGridContainer.innerHTML = '<div class="text-center" style="grid-column:1/-1;">Aucune annonce ne correspond à votre recherche</div>';
-    updatePaginationUI(0, 0);
     return;
   }
 
-  // Pagination : on ne construit que la tranche visible (perf + DOM borné).
-  const totalPages = Math.max(1, Math.ceil(filtered.length / EXPLORER_PAGE_SIZE));
-  if (explorerPage > totalPages) explorerPage = totalPages;
-  if (explorerPage < 1) explorerPage = 1;
-  const startIdx = (explorerPage - 1) * EXPLORER_PAGE_SIZE;
-  const pageAds = filtered.slice(startIdx, startIdx + EXPLORER_PAGE_SIZE);
-
   if (viewMode === 'table') {
-    adsTableBody.innerHTML = pageAds
+    adsTableBody.innerHTML = filtered
       .map((a) => {
         const isStarred = starredAds.has(String(a.id));
-        const starIcon = `<span class="star-icon ${isStarred ? 'starred' : ''}" data-action="toggleStar" data-id="${escapeHtml(String(a.id))}">★</span>`;
+        const starIcon = `<span class="star-icon ${isStarred ? 'starred' : ''}" onclick="toggleStar('${escapePath(a.id)}')">★</span>`;
         const isChecked = compareSet.has(String(a.id));
 
         const nameHtml = escapeHtml(a.title || 'Sans titre');
@@ -344,20 +308,20 @@ function renderExplorerAds() {
         const sellerChip = includeSellerData ? `<small style="color:var(--text-muted);">${escapeHtml(a.vendeurNom || 'Particulier')}</small>` : '';
         const typeVendeurBadge = includeSellerData ? ((a.vendeurType === 'pro') ? '<span style="background:var(--accent); color:white; padding:1px 5px; border-radius:3px; font-size:0.7rem;">PRO</span>' : '<span style="background:var(--bg-secondary); padding:1px 5px; border-radius:3px; font-size:0.7rem;">PART</span>') : '';
 
-        const priceText = Number.isFinite(priceOf(a)) ? priceOf(a) + ' €' : '-';
+        const priceText = a.prix != null ? a.prix + ' €' : (a.price != null ? a.price + ' €' : '-');
         return `
         <tr>
-          <td class="text-center"><input type="checkbox" ${isChecked ? 'checked' : ''} data-action="toggleCompare" data-id="${escapeHtml(String(a.id))}"></td>
+          <td class="text-center"><input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleCompare('${escapePath(a.id)}')"></td>
           <td class="text-center">${starIcon}</td>
           <td>${nameHtml}</td>
           <td><strong>${escapeHtml(String(priceText))}</strong></td>
           <td class="cell-vendeur">${sellerChip} ${typeVendeurBadge}${deliveryChip}${noteChip}${likesChip}</td>
-          <td>${escapeHtml(locationLabel(a))}</td>
+          <td>${escapeHtml(a.city || '-')}</td>
           <td>${escapeHtml(a.datePublication || a.date || '-')}</td>
           <td>
             <div style="display:flex; gap:4px;">
-              <button class="btn btn-secondary btn-small" data-action="openAdDetail" data-id="${escapeHtml(String(a.id))}">👁️ Fiche</button>
-              <button class="btn btn-secondary btn-small" data-action="openUrl" data-url="${escapeHtml(a.url)}">🔗</button>
+              <button class="btn btn-secondary btn-small" onclick="openAdDetail('${escapePath(a.id)}')">👁️ Fiche</button>
+              <button class="btn btn-secondary btn-small" onclick="openUrl('${escapePath(a.url)}')">🔗</button>
             </div>
           </td>
         </tr>
@@ -367,26 +331,25 @@ function renderExplorerAds() {
   }
 
   if (viewMode === 'grid') {
-    adsGridContainer.innerHTML = pageAds
+    adsGridContainer.innerHTML = filtered
       .map((a) => {
         const isStarred = starredAds.has(String(a.id));
-        const rawThumb = (Array.isArray(a.photosUrls) && a.photosUrls.length > 0) ? a.photosUrls[0]
-          : (Array.isArray(a.images) && a.images.length > 0 ? a.images[0] : null);
-        const thumbUrl = sanitizeImageUrl(rawThumb) || noPhotoUrl();
+        const thumbUrl = (Array.isArray(a.photosUrls) && a.photosUrls.length > 0) ? a.photosUrls[0]
+          : (Array.isArray(a.images) && a.images.length > 0 ? a.images[0] : noPhotoUrl());
 
         return `
         <div class="ad-card">
           <div class="ad-card-thumb-box">
-            <img src="${escapeHtml(thumbUrl)}" alt="Photo de l'annonce" class="ad-card-thumb" loading="lazy" decoding="async" data-action="openAdDetail" data-id="${escapeHtml(String(a.id))}">
-            <div class="ad-card-star"><span class="star-icon ${isStarred ? 'starred' : ''}" data-action="toggleStar" data-id="${escapeHtml(String(a.id))}">★</span></div>
+            <img src="${escapeHtml(thumbUrl)}" alt="Photo" class="ad-card-thumb" onclick="openAdDetail('${escapePath(a.id)}')">
+            <div class="ad-card-star"><span class="star-icon ${isStarred ? 'starred' : ''}" onclick="toggleStar('${escapePath(a.id)}')">★</span></div>
           </div>
           <div class="ad-card-body">
             <div class="ad-card-title">${escapeHtml(a.title || 'Sans titre')}</div>
-            <div class="ad-card-price">${escapeHtml(Number.isFinite(priceOf(a)) ? priceOf(a) + ' €' : '-')}</div>
-            <div class="ad-card-city">📍 ${escapeHtml(locationLabel(a))}</div>
+            <div class="ad-card-price">${escapeHtml(String(a.prix != null ? a.prix + ' €' : (a.price != null ? a.price + ' €' : '-')))}</div>
+            <div class="ad-card-city">📍 ${escapeHtml(a.city || 'Inconnue')}</div>
             <div class="ad-card-footer">
-              <button class="btn btn-secondary btn-small" style="flex:1;" data-action="openAdDetail" data-id="${escapeHtml(String(a.id))}">👁️ Fiche Détaillée</button>
-              <button class="btn btn-primary btn-small" data-action="openUrl" data-url="${escapeHtml(a.url)}">🔗 Voir</button>
+              <button class="btn btn-secondary btn-small" style="flex:1;" onclick="openAdDetail('${escapePath(a.id)}')">👁️ Fiche Détaillée</button>
+              <button class="btn btn-primary btn-small" onclick="openUrl('${escapePath(a.url)}')">🔗 Voir</button>
             </div>
           </div>
         </div>
@@ -394,17 +357,7 @@ function renderExplorerAds() {
       })
       .join('');
   }
-
-  updatePaginationUI(filtered.length, totalPages);
 }
-
-// Navigation de pagination (bornée, sans reconstruction inutile).
-document.getElementById('pagePrevBtn')?.addEventListener('click', () => {
-  if (explorerPage > 1) { explorerPage -= 1; renderExplorerAds(); }
-});
-document.getElementById('pageNextBtn')?.addEventListener('click', () => {
-  explorerPage += 1; renderExplorerAds();
-});
 
 // ⭐ SYSTÈME DE FAVORIS
 window.toggleStar = (adId) => {
@@ -415,35 +368,6 @@ window.toggleStar = (adId) => {
   localStorage.setItem('starred-ads', JSON.stringify([...starredAds]));
   renderExplorerAds();
 };
-
-/**
- * Affiche une image dans la galerie principale de la fiche détaillée, en
- * gérant proprement les états de chargement et d'erreur :
- *  - l'image est chargée à la demande depuis son URL distante (aucun
- *    téléchargement sur disque) ;
- *  - en cas d'erreur (URL expirée, réponse distante en échec), on affiche un
- *    état explicite au lieu d'une image cassée silencieuse ;
- *  - si aucune image n'est disponible, le placeholder local est conservé.
- * @param {string} url
- */
-function setGalleryImage(url) {
-  if (!mainGalleryImg) return;
-  mainGalleryImg.classList.remove('img-error', 'img-loading');
-  // Validation anti-SSRF : une URL locale/interne ou un schéma exotique est
-  // remplacé par le placeholder local (jamais chargé).
-  const safe = sanitizeImageUrl(url);
-  if (!safe) { mainGalleryImg.src = noPhotoUrl(); return; }
-  mainGalleryImg.classList.add('img-loading');
-  mainGalleryImg.onload = () => mainGalleryImg.classList.remove('img-loading');
-  mainGalleryImg.onerror = () => {
-    mainGalleryImg.classList.remove('img-loading');
-    mainGalleryImg.classList.add('img-error');
-    mainGalleryImg.src = noPhotoUrl();
-    mainGalleryImg.alt = 'Image indisponible (URL expirée ou inaccessible)';
-  };
-  mainGalleryImg.alt = 'Photo principale';
-  mainGalleryImg.src = safe;
-}
 
 // 👁️ MODAL FICHE DÉTAILLÉE DE L'ANNONCE
 window.openAdDetail = (adId) => {
@@ -470,8 +394,8 @@ window.openAdDetail = (adId) => {
   }
 
   modalAdTitle.textContent = targetAd.title || 'Sans titre';
-  modalPrice.textContent = Number.isFinite(priceOf(targetAd)) ? String(priceOf(targetAd)) : '-';
-  modalCity.textContent = locationLabel(targetAd);
+  modalPrice.textContent = targetAd.prix != null ? targetAd.prix : (targetAd.price != null ? targetAd.price : '-');
+  modalCity.textContent = targetAd.city || 'Inconnue';
   const isProSeller = targetAd.vendeurType === 'pro' || targetAd.isPro === true;
   modalSeller.textContent = includeSellerData ? `${targetAd.vendeurNom || targetAd.seller || 'Particulier'}${isProSeller ? ' (Pro)' : ''}` : ' Masqué';
   modalDate.textContent = targetAd.datePublication || targetAd.date || '-';
@@ -488,16 +412,12 @@ window.openAdDetail = (adId) => {
 
   let ratingText = '-';
   const note = targetAd.vendeurNote != null ? targetAd.vendeurNote : targetAd.sellerRating;
-  // Le nombre d'avis est écrit en clé d'export `vendeurNbAvis` dans annonces.json
-  // (le modèle interne utilise `nombreAvis`). Sans lire les deux, la fiche
-  // détaillée d'une annonce exportée affichait la note SANS le nombre d'avis.
-  const nbAvis = targetAd.nombreAvis != null ? targetAd.nombreAvis
-    : (targetAd.vendeurNbAvis != null ? targetAd.vendeurNbAvis : null);
+  const nbAvis = targetAd.nombreAvis != null ? targetAd.nombreAvis : null;
   if (includeSellerData && note != null) {
     ratingText = `${note}/5`;
     if (nbAvis != null) ratingText += ` (${nbAvis} avis)`;
   }
-  setExtraVal('modalSellerRating', includeSellerData ? (note != null ? ratingText : 'Non disponible') : ' Masqué');
+  setExtraVal('modalSellerRating', includeSellerData ? (note != null ? ratingText : '❓ Aucune note') : ' Masqué');
 
   // Type de remise unifié
   const dt = targetAd.deliveryType ?? _computeDeliveryTypeCompat(
@@ -505,30 +425,30 @@ window.openAdDetail = (adId) => {
     targetAd.mainPropre != null ? targetAd.mainPropre : targetAd.handDelivery
   );
   const deliveryTypeLabels = {
-    livraison: 'Livraison uniquement',
-    main_propre: 'Main propre uniquement',
-    les_deux: 'Livraison + Main propre',
-    aucun: 'Aucune',
-    inconnu: 'Indéterminé',
+    livraison: '📦 Livraison uniquement',
+    main_propre: '🤝 Main propre uniquement',
+    les_deux: '📦🤝 Livraison + Main propre',
+    aucun: '🚫 Aucune',
+    inconnu: '❓ Indéterminé',
   };
-  setExtraVal('modalDeliveryType', deliveryTypeLabels[dt] || 'Indéterminé');
+  setExtraVal('modalDeliveryType', deliveryTypeLabels[dt] || '❓ Indéterminé');
 
   // Likes
   const likes = targetAd.likes != null ? targetAd.likes : null;
-  setExtraVal('modalLikes', likes != null ? String(likes) : 'Non disponible');
+  setExtraVal('modalLikes', likes != null ? `❤️ ${likes}` : '❓ Indisponible');
 
   // Date scraping
   const dateScrape = targetAd.dateScraping;
-  setExtraVal('modalDateScraping', dateScrape ? formatDateTime(dateScrape) : 'Non disponible');
+  setExtraVal('modalDateScraping', dateScrape ? `🕒 ${formatDateTime(dateScrape)}` : '❓ Indisponible');
 
   // Type vendeur
   const typeVendeur = targetAd.vendeurType || (targetAd.isPro ? 'pro' : 'particulier');
-  const typeVendeurLabel = includeSellerData ? (typeVendeur === 'pro' ? 'Professionnel' : 'Particulier') : ' Masqué';
+  const typeVendeurLabel = includeSellerData ? (typeVendeur === 'pro' ? '🏪 Professionnel' : '👤 Particulier') : ' Masqué';
   setExtraVal('modalTypeVendeur', typeVendeurLabel);
 
   // État déclaré uniquement
   const etat = targetAd.etat;
-  setExtraVal('modalEtat', etat || 'Non précisé');
+  setExtraVal('modalEtat', etat || '❓ Non précisé');
 
   // Description : lire description string directement (structure plate v3)
   const modalDescText = typeof targetAd.description === 'string' ? targetAd.description
@@ -537,29 +457,23 @@ window.openAdDetail = (adId) => {
 
   // Badge favori
   modalDealBadge.className = 'tag-deal-normal';
-  modalDealBadge.textContent = starredAds.has(String(targetAd.id)) ? 'Favori' : '';
+  modalDealBadge.textContent = starredAds.has(String(targetAd.id)) ? '⭐ Favori' : '';
 
-  // Photos & Carrousel — les URL sont affichées à la demande (aucun
-  // téléchargement disque). En cas d'URL expirée ou d'erreur distante, on
-  // affiche un état explicite (onerror) au lieu d'une image cassée silencieuse.
-  const rawImages = (Array.isArray(targetAd.photosUrls) && targetAd.photosUrls.length > 0) ? targetAd.photosUrls
-    : (Array.isArray(targetAd.images) && targetAd.images.length > 0 ? targetAd.images : []);
-  // Ne conserver que les URL sûres (anti-SSRF) ; le placeholder local est ajouté
-  // uniquement si AUCUNE URL valide n'est disponible.
-  const safeImages = rawImages.map(sanitizeImageUrl).filter(Boolean);
-  const images = safeImages.length > 0 ? safeImages : [noPhotoUrl()];
-  setGalleryImage(images[0]);
+  // Photos & Carrousel
+  const images = (Array.isArray(targetAd.photosUrls) && targetAd.photosUrls.length > 0) ? targetAd.photosUrls
+    : (Array.isArray(targetAd.images) && targetAd.images.length > 0 ? targetAd.images : [noPhotoUrl()]);
+  mainGalleryImg.src = images[0];
 
   galleryThumbnails.innerHTML = images
     .map(
-      (img, i) => `<img src="${escapeHtml(img)}" alt="Vignette photo ${i + 1}" class="thumb-img ${i === 0 ? 'active' : ''}" loading="lazy" decoding="async" data-action="switchGalleryImg" data-url="${escapeHtml(img)}">`
+      (img, i) => `<img src="${escapeHtml(img)}" alt="Thumb" class="thumb-img ${i === 0 ? 'active' : ''}" onclick="switchGalleryImg('${escapePath(img)}', this)">`
     )
     .join('');
 
   window.switchGalleryImg = (url, el) => {
-    setGalleryImage(url);
+    mainGalleryImg.src = url;
     document.querySelectorAll('.thumb-img').forEach((t) => t.classList.remove('active'));
-    if (el) el.classList.add('active');
+    el.classList.add('active');
   };
 
   modalOpenLeboncoinBtn.onclick = () => window.openUrl(targetAd.url);

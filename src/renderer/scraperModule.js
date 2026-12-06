@@ -28,32 +28,6 @@ window.addEventListener('offline', () => setOfflineMode(true));
 setInterval(refreshConnectivity, 60000); // refresh périodique
 refreshConnectivity(); // vérification initiale
 
-// Modes de vitesse de scraping (doivent rester alignés sur SPEED_PRESETS côté
-// main — config/scraping.js). Sert de garde côté renderer : une valeur inconnue
-// (ancien preset) retombe sur « moyen », le plus sûr.
-const SPEED_MODES = ['moyen', 'rapide', 'ultra-rapide'];
-
-// Affiche un avertissement quand un mode rapide est sélectionné (risque de
-// blocage accru) et reflète le mode choisi dans la modale des paramètres.
-const speedSelect = document.getElementById('speedSelect');
-const speedWarningEl = document.getElementById('speedWarning');
-const SPEED_SUMMARY = {
-  moyen: '🐢 MOYEN (recommandé) — 10 tâches · délai 0,9-1,6 s entre les pages',
-  rapide: '⚡ RAPIDE — 15 tâches · délai 0,6-1,2 s',
-  'ultra-rapide': '🚀 ULTRA-RAPIDE — 20 tâches · délai 0,45-0,9 s',
-};
-function updateSpeedWarning() {
-  if (!speedSelect) return;
-  const mode = SPEED_MODES.includes(speedSelect.value) ? speedSelect.value : 'moyen';
-  if (speedWarningEl) speedWarningEl.style.display = mode === 'moyen' ? 'none' : 'block';
-  const readonlyEl = document.getElementById('scrapingModeReadonly');
-  if (readonlyEl) readonlyEl.innerHTML = `<strong>${SPEED_SUMMARY[mode]}</strong>`;
-}
-if (speedSelect) {
-  speedSelect.addEventListener('change', updateSpeedWarning);
-  updateSpeedWarning();
-}
-
 // 🩺 Vérification du binaire Chromium (Playwright) au démarrage. Sans ce
 // binaire, le scraping échoue immédiatement avec « Executable doesn't exist ».
 // On affiche un bandeau rouge tant qu'il manque, avec la commande à lancer.
@@ -90,6 +64,10 @@ if (chromiumWarningRetryBtn) {
 }
 refreshChromiumCheck(); // vérification initiale
 
+// Proxy
+proxyUrl.value = localStorage.getItem('proxy-url') || '';
+proxyUrl.addEventListener('change', (e) => localStorage.setItem('proxy-url', e.target.value));
+
 // ─── Profil de données (Défaut / Maximum / Personnalisé) + sélection des champs ──
 // Le profil Défaut récupère les champs essentiels (rapide et léger).
 // Le profil Maximum récupère toutes les données disponibles techniquement.
@@ -109,9 +87,11 @@ const EXPORT_FIELDS = [
   { key: 'vendeurNote', label: 'Vendeur (note)' },
   { key: 'vendeurNbAvis', label: 'Vendeur (nb avis)' },
   { key: 'vendeurUrlProfil', label: 'Vendeur (URL profil)' },
+  { key: 'vendeurAnciennete', label: 'Vendeur (ancienneté)' },
   { key: 'deliveryType', label: 'Type de remise' },
   { key: 'likes', label: 'Likes' },
   { key: 'datePublication', label: 'Date publication' },
+  { key: 'dateModification', label: 'Date modification' },
   { key: 'dateScraping', label: 'Date scraping' },
   { key: 'etat', label: 'État déclaré' },
   { key: 'photosCount', label: 'Nombre de photos' },
@@ -223,25 +203,6 @@ setProfile(loadExportConfig().mode);
 // Presets
 const presetsRow = document.getElementById('presetsRow');
 const savePresetBtn = document.getElementById('savePresetBtn');
-const resetSessionBtn = document.getElementById('resetSessionBtn');
-
-// Réinitialise la session de scraping (cookies + marqueur de restriction).
-// Recours explicite quand le site refuse l'accès de façon persistante : la
-// prochaine collecte repart d'un contexte vierge. Le renderer ne fournit aucun
-// chemin — le main supprime les fichiers qu'il connaît (anti path-traversal).
-if (resetSessionBtn) {
-  resetSessionBtn.addEventListener('click', async () => {
-    try {
-      const res = await window.api.resetSession();
-      const removed = res && Array.isArray(res.removed) ? res.removed : [];
-      showToast(removed.length
-        ? `Session réinitialisée (${removed.join(', ')}). Relancez le scraping.`
-        : 'Aucune session à réinitialiser — relancez le scraping.', 'info');
-    } catch (e) {
-      showToast(`Réinitialisation impossible : ${e.message}`, 'error');
-    }
-  });
-}
 
 function renderPresets() {
   if (presets.length === 0) {
@@ -251,9 +212,9 @@ function renderPresets() {
   presetsRow.innerHTML = presets
     .map(
       (p, i) => `
-    <div class="preset-chip" data-action="loadPreset" data-id="${i}">
+    <div class="preset-chip" onclick="loadPreset(${i})">
       📌 ${escapeHtml(p.name)}
-      <span style="color:#ef4444; margin-left:4px;" data-action="deletePreset" data-id="${i}">✕</span>
+      <span style="color:#ef4444; margin-left:4px;" onclick="event.stopPropagation(); deletePreset(${i})">✕</span>
     </div>
   `
     )
@@ -261,13 +222,15 @@ function renderPresets() {
 }
 
 // Capture l'intégralité de la configuration de recherche (URL + pages + limite
-// + vitesse) afin qu'un preset soit réellement une restauration « 1-clic ».
+// + options + proxy) afin qu'un preset soit réellement une restauration « 1-clic »
+// de la recherche, et pas seulement URL + pages.
 function collectSearchConfig() {
   return {
     searchUrl: document.getElementById('searchUrl').value.trim(),
     pages: document.getElementById('pages').value,
     limit: document.getElementById('limit').value,
-    speed: speedSelect ? speedSelect.value : 'moyen',
+    noDesc: document.getElementById('noDesc').checked,
+    proxyUrl: proxyUrl.value.trim(),
   };
 }
 
@@ -278,67 +241,27 @@ function applySearchConfig(cfg) {
   if (cfg.searchUrl) document.getElementById('searchUrl').value = cfg.searchUrl;
   if (cfg.pages != null) document.getElementById('pages').value = cfg.pages;
   if (cfg.limit != null) document.getElementById('limit').value = cfg.limit;
-  // Un ancien preset sans vitesse retombe sur « moyen » (le plus sûr).
-  if (speedSelect) {
-    speedSelect.value = SPEED_MODES.includes(cfg.speed) ? cfg.speed : 'moyen';
-    updateSpeedWarning();
+  if (cfg.noDesc != null) document.getElementById('noDesc').checked = cfg.noDesc;
+  if (cfg.proxyUrl != null) {
+    proxyUrl.value = cfg.proxyUrl;
+    localStorage.setItem('proxy-url', cfg.proxyUrl);
   }
-}
-
-// Enregistrement d'un preset : `window.prompt()` n'est PAS supporté par Electron
-// (il ne s'affiche pas et lève une erreur) → le bouton « Sauvegarder comme Preset »
-// était totalement non fonctionnel. On utilise une modale dédiée à la place.
-const presetModal = document.getElementById('presetModal');
-const presetNameInput = document.getElementById('presetNameInput');
-const presetConfirmBtn = document.getElementById('presetConfirmBtn');
-const presetCancelBtn = document.getElementById('presetCancelBtn');
-
-function closePresetModal() {
-  if (presetModal) presetModal.classList.add('hidden');
 }
 
 savePresetBtn.addEventListener('click', () => {
   const cfg = collectSearchConfig();
-  if (!cfg.searchUrl) return showToast('Veuillez entrer une URL de recherche.', 'warn');
-  if (!presetModal || !presetNameInput) return;
-  presetNameInput.value = 'Ma Recherche';
-  presetModal.classList.remove('hidden');
-  presetNameInput.focus();
-  presetNameInput.select();
-});
-
-if (presetConfirmBtn) {
-  presetConfirmBtn.addEventListener('click', () => {
-    const name = (presetNameInput?.value || '').trim();
-    if (!name) { presetNameInput?.focus(); return; }
-    presets.push({ name, ...collectSearchConfig() });
-    try { localStorage.setItem('search-presets', JSON.stringify(presets)); } catch { /* quota */ }
+  if (!cfg.searchUrl) return alert('Veuillez entrer une URL de recherche.');
+  const name = prompt('Nom du modèle de recherche :', 'Ma Recherche');
+  if (name) {
+    presets.push({ name, ...cfg });
+    localStorage.setItem('search-presets', JSON.stringify(presets));
     renderPresets();
-    closePresetModal();
-  });
-}
-if (presetCancelBtn) presetCancelBtn.addEventListener('click', closePresetModal);
-if (presetNameInput) {
-  presetNameInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); presetConfirmBtn?.click(); }
-    if (e.key === 'Escape') { e.preventDefault(); closePresetModal(); }
-  });
-}
-if (presetModal) {
-  presetModal.addEventListener('click', (e) => { if (e.target === presetModal) closePresetModal(); });
-}
+  }
+});
 
 window.loadPreset = (i) => {
   const p = presets[i];
-  if (!p) return;
-  // L'ordre est important : les clés explicites écrasent les résidus du spread.
-  // L'ancienne version re-spreadait l'objet preset APRÈS searchUrl, donc la clé
-  // historique `url` écrasait `searchUrl` → le champ URL restait inchangé.
-  applySearchConfig({
-    searchUrl: p.searchUrl || p.url,
-    pages: p.pages,
-    limit: p.limit,
-  });
+  if (p) applySearchConfig({ searchUrl: p.url || p.searchUrl, pages: p.pages, ...p });
 };
 
 window.deletePreset = (i) => {
@@ -363,7 +286,7 @@ window.toggleCompare = (adId) => {
 };
 
 openCompareModalBtn.addEventListener('click', () => {
-  if (compareSet.size === 0) return showToast('Sélectionnez au moins 1 annonce avec les cases ☑️ pour comparer.', 'warn');
+  if (compareSet.size === 0) return alert('Sélectionnez au moins 1 annonce avec les cases ☑️ pour comparer.');
 
   const seenIds = new Set();
   const selectedAds = [];
@@ -382,15 +305,15 @@ openCompareModalBtn.addEventListener('click', () => {
   compareGrid.innerHTML = selectedAds
     .map((a) => {
       const sellerName = includeSellerData ? (a.vendeurNom || a.seller || 'Particulier') : 'Masqué';
-      const priceText = Number.isFinite(priceOf(a)) ? priceOf(a) + ' €' : '-';
-      const thumb = sanitizeImageUrl((a.photosUrls && a.photosUrls[0]) || (a.images && a.images[0])) || noPhotoUrl();
+      const priceText = a.prix != null ? a.prix + ' €' : (a.price != null ? a.price + ' €' : '-');
+      const thumb = (a.photosUrls && a.photosUrls[0]) || (a.images && a.images[0]) || noPhotoUrl();
       return `
       <div class="compare-col">
         <img src="${escapeHtml(thumb)}" style="width:100%; height:140px; object-fit:cover; border-radius:6px;">
         <strong>${escapeHtml(a.title || a.titre || 'Sans titre')}</strong>
         <div style="font-size:1.2rem; font-weight:bold; color:var(--primary-color);">${escapeHtml(priceText)}</div>
         <div style="font-size:0.8rem;">Vendeur : ${escapeHtml(sellerName)}</div>
-        <button class="btn btn-primary btn-small" data-action="openUrl" data-url="${escapeHtml(a.url)}">🔗 Voir Leboncoin</button>
+        <button class="btn btn-primary btn-small" onclick="openUrl('${escapePath(a.url)}')">🔗 Voir Leboncoin</button>
       </div>
     `;
     })
@@ -417,6 +340,8 @@ const closeSettingsModalBtn = document.getElementById('closeSettingsModalBtn');
 const saveSettingsBtn = document.getElementById('saveSettingsBtn');
 const resetSettingsBtn = document.getElementById('resetSettingsBtn');
 const cfgTheme = document.getElementById('cfgTheme');
+const cfgScrapeSpeed = document.getElementById('cfgScrapeSpeed');
+const cfgPageDelay = document.getElementById('cfgPageDelay');
 const cfgHeadless = document.getElementById('cfgHeadless');
 const cfgIncludeSellerData = document.getElementById('cfgIncludeSellerData');
 const cfgCleanHarDays = document.getElementById('cfgCleanHarDays');
@@ -426,6 +351,8 @@ const cfgLogRetention = document.getElementById('cfgLogRetention');
 
 function applySettingsToUI(cfg) {
   cfgTheme.value = localStorage.getItem('app-theme') || cfg.theme || 'theme-dark';
+  cfgScrapeSpeed.value = cfg.scrapeSpeed || 'moyen';
+  cfgPageDelay.value = cfg.pageDelayMs ?? 1000;
   cfgHeadless.checked = cfg.headless !== false;
   if (cfgIncludeSellerData) cfgIncludeSellerData.checked = cfg.includeSellerData !== false;
   cfgCleanHarDays.value = cfg.autoCleanHarDays || 7;
@@ -452,62 +379,52 @@ closeSettingsModalBtn.addEventListener('click', () => settingsModal.classList.ad
 // Aperçu du thème en temps réel quand on change dans la modale
 cfgTheme.addEventListener('change', () => {
   document.body.className = cfgTheme.value;
-  // Notifie les modules qui figent des couleurs à la construction (Chart.js) :
-  // sans ce signal, les graphiques conservaient la palette de l'ancien thème.
-  document.dispatchEvent(new CustomEvent('themechange', { detail: { theme: cfgTheme.value } }));
 });
 
 saveSettingsBtn.addEventListener('click', async () => {
   const theme = cfgTheme.value;
   localStorage.setItem('app-theme', theme);
   document.body.className = theme;
-  document.dispatchEvent(new CustomEvent('themechange', { detail: { theme } }));
 
   await window.api.saveConfig({
+    scrapeSpeed: cfgScrapeSpeed.value,
+    pageDelayMs: parseInt(cfgPageDelay.value, 10) || 1000,
     headless: cfgHeadless.checked,
     includeSellerData: cfgIncludeSellerData ? cfgIncludeSellerData.checked : true,
     autoCleanHarDays: parseInt(cfgCleanHarDays.value, 10) || 7,
     autoCleanJobsDays: cfgAutoCleanJobs.checked ? (parseInt(cfgAutoCleanJobsDays.value, 10) || 30) : 0,
     logRetentionDays: parseInt(cfgLogRetention.value, 10) || 7,
   });
-  // Applique immédiatement le masquage/démasquage des données vendeur : sans ce
-  // rappel, la colonne Vendeur et les filtres restaient dans l'ancien état
-  // jusqu'au redémarrage (le réglage n'était relu qu'au chargement de l'app).
-  if (window.refreshSellerDataSetting) await window.refreshSellerDataSetting();
   settingsModal.classList.add('hidden');
-  showToast('Paramètres enregistrés avec succès !', 'success');
+  alert('Paramètres enregistrés avec succès !');
 });
 
 resetSettingsBtn.addEventListener('click', async () => {
-  const ok = await askConfirm({
-    title: 'Réinitialiser les paramètres',
-    message: 'Réinitialiser tous les paramètres aux valeurs par défaut ?',
-    confirmLabel: 'Réinitialiser',
-  });
-  if (!ok) return;
+  if (!confirm('Réinitialiser tous les paramètres aux valeurs par défaut ?')) return;
   localStorage.setItem('app-theme', 'theme-dark');
   document.body.className = 'theme-dark';
-  document.dispatchEvent(new CustomEvent('themechange', { detail: { theme: 'theme-dark' } }));
   await window.api.saveConfig({
+    scrapeSpeed: 'moyen',
+    pageDelayMs: 1000,
     headless: true,
     includeSellerData: true,
     autoCleanHarDays: 7,
     autoCleanJobsDays: 0,
     logRetentionDays: 7,
   });
-  applySettingsToUI({ headless: true, includeSellerData: true, autoCleanHarDays: 7, autoCleanJobsDays: 0, logRetentionDays: 7 });
-  showToast('Paramètres réinitialisés.', 'success');
+  applySettingsToUI({ scrapeSpeed: 'moyen', pageDelayMs: 1000, headless: true, includeSellerData: true, autoCleanHarDays: 7, autoCleanJobsDays: 0, logRetentionDays: 7 });
+  alert('Paramètres réinitialisés.');
 });
 
 // Start / Stop
 startBtn.addEventListener('click', () => {
   if (isOffline) {
-    showToast('📶 Mode hors-ligne actif. Consultez les jobs déjà scrapés dans l\'onglet Historique ; le scraping nécessite une connexion à Leboncoin.', 'warn', { duration: 7000 });
+    alert('📶 Mode hors-ligne actif. Vous pouvez consulter les jobs déjà scrapés dans l\'onglet Historique, mais le scraping nécessite une connexion à Leboncoin.');
     return;
   }
   const searchUrl = document.getElementById('searchUrl').value.trim();
   if (!searchUrl) {
-    showToast('Veuillez entrer une URL de recherche Leboncoin valide.', 'warn');
+    alert('Veuillez entrer une URL de recherche Leboncoin valide.');
     return;
   }
 
@@ -515,9 +432,8 @@ startBtn.addEventListener('click', () => {
     searchUrl,
     pages: document.getElementById('pages').value,
     limit: document.getElementById('limit').value,
-    // Vitesse de scraping (moyen / rapide / ultra-rapide). Le main process la
-    // normalise et la borne (jamais au-delà de la politique sûre).
-    speed: speedSelect ? speedSelect.value : 'moyen',
+    noDesc: document.getElementById('noDesc').checked,
+    proxyUrl: proxyUrl.value.trim() || undefined,
     // Profil de données (Défaut / Maximum / Personnalisé) + champs sélectionnés.
     // Le main process applique ce profil à TOUS les exports : JSON, TXT.
     profileId: getSelectedProfile(),
@@ -534,8 +450,6 @@ startBtn.addEventListener('click', () => {
   // (aucun code ne le masquait) et donnait une fausse alerte sur les runs OK.
   const structureWarningEl = document.getElementById('structureWarning');
   if (structureWarningEl) structureWarningEl.classList.add('hidden');
-  // Masque aussi le bandeau d'erreur actionnable du run précédent (Thème 5).
-  hideScrapeError();
 
   window.api.startScraping(config);
 });
@@ -543,15 +457,6 @@ startBtn.addEventListener('click', () => {
 stopBtn.addEventListener('click', () => {
   window.api.stopScraping();
   stopBtn.disabled = true;
-});
-
-// Bandeau d'erreur : bouton « Voir les logs » → bascule sur l'onglet Logs,
-// bouton fermer → masque le bandeau. Câblés une seule fois ici.
-document.getElementById('scrapeErrorLogsBtn')?.addEventListener('click', () => {
-  document.querySelector('[data-tab="tab-logs"]')?.click();
-});
-document.getElementById('scrapeErrorCloseBtn')?.addEventListener('click', () => {
-  hideScrapeError();
 });
 
 window.api.onProgress(({ percent, status, eta }) => {
@@ -567,68 +472,19 @@ window.api.onProgress(({ percent, status, eta }) => {
 window.api.onStatusChange(({ state, message }) => {
   if (message) statusText.textContent = `Statut : ${message}`;
 
-  // États terminaux : succès complet, succès partiel, erreur, annulation,
-  // accès refusé (403), limitation de débit (429), accès non vérifié
-  // (refus CloudFront/anti-bot), accès restreint (page « Accès temporairement
-  // restreint »). Tous réactivent les boutons.
-  const terminalStates = ['completed', 'partial', 'error', 'cancelled', 'refused', 'rate_limited', 'access_unverified', 'access_restricted'];
-  if (terminalStates.includes(state)) {
+  if (state === 'completed' || state === 'error' || state === 'cancelled') {
     startBtn.disabled = false;
     stopBtn.disabled = true;
-    if (state !== 'refused' && state !== 'rate_limited' && state !== 'access_unverified' && state !== 'access_restricted') {
-      progressBar.style.width = '100%';
-    }
+    progressBar.style.width = '100%';
     etaText.textContent = '';
 
     // Un scraping vient de se terminer : on rafraîchit l'onglet de données
     // actuellement affiché pour qu'aucune donnée ancienne ne persiste après
     // un nouveau scraping (cohérence Historique / Explorateur / Statistiques).
-    // On rafraîchit aussi après un succès PARTIEL : des annonces valides ont
-    // été sauvegardées même si l'enrichissement a été bloqué.
-    if (state === 'completed' || state === 'partial') {
+    // On ne rafraîchit QUE l'onglet actif pour éviter un rechargement inutile
+    // des autres (ils se rafraîchiront au prochain clic sur leur onglet).
+    if (state === 'completed') {
       refreshActiveDataTab();
-    }
-
-    // Bandeau d'erreur actionnable : les états non nominaux affichent un
-    // message persistant avec accès direct aux logs (au lieu d'un alert()
-    // transitoire). Le succès complet et l'annulation utilisateur n'affichent
-    // pas de bandeau (ce ne sont pas des erreurs).
-    if (state === 'refused') {
-      showScrapeError({
-        type: 'error',
-        title: 'Accès refusé par le site (HTTP 403)',
-        message: message || 'Le site a refusé l\'accès. Consultez les logs, puis réessayez plus tard.',
-      });
-    } else if (state === 'rate_limited') {
-      showScrapeError({
-        type: 'error',
-        title: 'Trop de requêtes (HTTP 429)',
-        message: message || 'Le site limite temporairement les requêtes. Attendez avant de relancer.',
-      });
-    } else if (state === 'access_unverified') {
-      showScrapeError({
-        type: 'error',
-        title: 'Accès non vérifié (protection anti-bot)',
-        message: message || 'Le site a refusé la session (CloudFront/anti-bot). Aucune donnée n\'a été extraite. Réessayez plus tard.',
-      });
-    } else if (state === 'access_restricted') {
-      showScrapeError({
-        type: 'error',
-        title: 'Accès temporairement restreint par le site',
-        message: message || 'Le site a restreint l\'accès (comportement jugé automatisé). Le CAPTCHA résolu n\'a pas rétabli l\'accès : attendez un moment ou changez de réseau, puis relancez.',
-      });
-    } else if (state === 'partial') {
-      showScrapeError({
-        type: 'warn',
-        title: 'Succès partiel',
-        message: message || 'Des annonces ont été sauvegardées, mais la collecte est incomplète.',
-      });
-    } else if (state === 'error') {
-      showScrapeError({
-        type: 'error',
-        title: 'Erreur de scraping',
-        message: message || 'Le scraping a échoué. Consultez les logs pour le détail.',
-      });
     }
   }
   // Transmet au widget flottant (si ouvert)

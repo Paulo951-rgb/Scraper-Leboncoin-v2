@@ -1,6 +1,6 @@
-# Guide Utilisateur — Vendra
+# Guide Utilisateur — Leboncoin Scraper Pro
 
-Ce guide vous accompagne pas à pas dans l'utilisation de **Vendra**, l'outil de scraping desktop pour [Leboncoin.fr](https://www.leboncoin.fr).
+Ce guide vous accompagne pas à pas dans l'utilisation de **Leboncoin Scraper Pro**, l'outil de scraping desktop pour [Leboncoin.fr](https://www.leboncoin.fr).
 
 ---
 
@@ -11,17 +11,17 @@ Ce guide vous accompagne pas à pas dans l'utilisation de **Vendra**, l'outil de
 2. Double-cliquez sur le `.exe` et suivez l'assistant :
    - Choisissez le dossier d'installation.
    - Un raccourci bureau et une entrée dans le menu démarrer sont créés automatiquement.
-3. Lancez **Vendra** depuis le raccourci.
+3. Lancez **Leboncoin Scraper Pro** depuis le raccourci.
 
 > Aucun prérequis : vous n'avez pas besoin d'installer Node.js, npm ou quoi que ce soit d'autre. Le navigateur Chromium est embarqué dans l'installeur.
 
 ### Version portable
-La version portable (`Vendra-Portable-x.x.x.exe`) ne nécessite aucune installation :
+La version portable (`Leboncoin-Scraper-Pro-Portable-x.x.x.exe`) ne nécessite aucune installation :
 1. Décompressez l'archive dans un dossier de votre choix.
 2. Lancez l'exécutable.
 
 ### Emplacement des données
-- **Version installée** : `Documents/Vendra/`
+- **Version installée** : `Documents/Leboncoin Scraper Pro/`
 - **Version portable / dev** : dossier `output/` à côté de l'exécutable.
 
 ---
@@ -54,8 +54,10 @@ L'application vérifie automatiquement la présence du navigateur Chromium (néc
    - **Maximum** — toutes les données disponibles.
    - **Personnalisé** — sélection granulaire des champs.
 5. (Optionnel) Ajustez les **options** :
-   - **Vitesse de scraping** : **🐢 Moyen** (recommandé, par défaut), **⚡ Rapide** ou **🚀 Ultra-rapide**. Les modes rapides augmentent le risque de blocage (403 / CloudFront).
+   - **Vitesse** : Moyen / Rapide / Ultra-rapide.
    - **Mode de capture** : invisible (headless) ou visible.
+   - **Ignorer les descriptions** : pour accélérer le scraping.
+   - **Proxy** : si vous utilisez un proxy HTTP.
 6. Cliquez sur **« Lancer le scraping »**.
 
 ### Progression
@@ -118,8 +120,8 @@ Après un scraping, ouvrez l'onglet **Explorateur** (icône 🔍 dans la sidebar
 Cliquez sur une annonce pour ouvrir la fiche détaillée :
 - Photos (carrousel).
 - Description complète.
-- Informations vendeur (nom, type, note, avis, profil).
-- Dates (publication, scraping).
+- Informations vendeur (nom, type, note, avis, profil, ancienneté).
+- Dates (publication, modification, scraping).
 - Type de remise (`deliveryType`).
 - Likes, état déclaré, nombre de photos.
 
@@ -128,7 +130,7 @@ Cliquez sur une annonce pour ouvrir la fiche détaillée :
 ## 6. Statistiques
 
 ### Onglet Statistiques
-Ouvrez l'onglet **Statistiques** pour visualiser les statistiques. Vous pouvez sélectionner une ou plusieurs sessions ; les indicateurs sont calculés à partir des annonces réellement disponibles (les prix ou villes inconnus ne sont pas comptés comme zéro).
+Ouvrez l'onglet **Stats** (icône 📊 dans la sidebar) pour visualiser les statistiques du job courant.
 
 ### Cartes
 - **Total** d'annonces
@@ -143,20 +145,11 @@ Ouvrez l'onglet **Statistiques** pour visualiser les statistiques. Vous pouvez s
 - **Top 10 Villes** (barres)
 - **Modes de transaction** (camembert — basé sur `deliveryType`)
 
----
-
-## 6 bis. Carte
-
-Ouvrez l'onglet **Carte** (sidebar) pour explorer géographiquement les annonces.
-
-- **Carte Leaflet plein écran** : la carte occupe la majeure partie de l'espace disponible et s'adapte à la taille de la fenêtre (redimensionnement recalculé à l'ouverture de l'onglet).
-- **Marqueurs cliquables** : chaque marqueur affiche un résumé (titre, prix, localisation) avec un lien vers l'annonce et un accès à la fiche détaillée.
-- **Filtres** : par session et par type de remise (remise en main propre).
-- **Regroupement** : les marqueurs proches sont regroupés quand le nombre d'annonces le justifie.
-- **Recentrage** : un bouton permet de recadrer la carte sur les annonces disponibles.
-- **Localisation honnête** : une annonce n'est placée que si sa ville peut être géocodée de façon fiable. La position correspond au **centre de la ville**, pas à l'adresse exacte. Les annonces sans ville connue ne sont pas inventées.
-- Géocodage via l'API Gouv France, avec cache borné et timeout (aucun géocodage répété à chaque ouverture).
-
+### Carte interactive
+- **Carte Leaflet** avec marqueurs pour chaque annonce géolocalisée.
+- Filtre « Remise en main propre uniquement ».
+- Géocodage via l'API Gouv France (cache LocalStorage, timeout 10s).
+- Déduplication des annonces par id.
 
 ---
 
@@ -182,27 +175,15 @@ Dans les **Paramètres**, vous pouvez activer :
 Ouvrez les **Paramètres** (icône ⚙️ dans l'en-tête) pour configurer l'application.
 
 ### Thème
-3 thèmes disponibles (aperçu temps réel) : **Sombre**, **Clair** et **Graphite**. Le thème choisi est mémorisé entre les sessions.
+13 thèmes disponibles (aperçu temps réel) : Dark, Light, OLED, Violet, Green, Sunset, Carbon, Rose, Amber, Mint, Slate, Crimson, Nordic.
 
-### Vitesse de scraping (réglable)
-
-La vitesse se choisit sur l'onglet **Scraper** :
-
-| Mode | Tâches parallèles | Délai entre pages | Risque de blocage |
-|---|---|---|---|
-| 🐢 **Moyen** (défaut) | 10 | 0,9-1,6 s | faible |
-| ⚡ **Rapide** | 15 | 0,6-1,2 s | modéré |
-| 🚀 **Ultra-rapide** | 20 | 0,45-0,9 s | plus élevé |
-
-**Recommandation** : gardez **« Moyen »** pour un scraping longue durée. Les modes
-rapides enchaînent davantage de requêtes par seconde et augmentent le risque que
-le site classe le client comme robot (403, CloudFront, « Accès temporairement
-restreint »). Des **bornes absolues** sont appliquées automatiquement : jamais
-plus de **20 tâches parallèles** ni moins de **450 ms** entre deux pages.
-
-Elle n'est pas fragile pour autant : en cas de limitation du site (403/429), le logiciel **réduit automatiquement la concurrence** (÷2 après un 429, −25 % après un 403) et applique un **backoff progressif**. Le `Retry-After` fourni par le serveur est respecté.
+### Vitesse de scraping
+- **Moyen** : 10 parallèles, 0,5-1s entre les requêtes.
+- **Rapide** : 15 parallèles, 0,2-0,6s.
+- **Ultra-rapide** : 25 parallèles, 0,05-0,3s.
 
 ### Autres réglages
+- **Délai entre les pages** (ms, défaut 1000).
 - **Mode de capture** : invisible (headless) ou visible.
 - **Données vendeur** : exclure les champs vendeur de tous les exports et de l'interface.
 - **Nettoyage auto des .har** (jours, défaut 7).
@@ -227,12 +208,12 @@ Deux formats d'export sont générés automatiquement à la fin de chaque job :
 
 ### Filtrage par profil
 Le contenu des exports dépend du **profil** choisi au moment du scraping :
-- **Profil Défaut** : champs essentiels (les URL des photos sont toujours incluses).
+- **Profil Défaut** : 13 champs essentiels.
 - **Profil Maximum** : toutes les données disponibles.
 - **Profil Personnalisé** : uniquement les champs sélectionnés.
 
 ### Exclusion vendeur
-Si l'option « Données vendeur » est désactivée dans les paramètres, les champs vendeur (nom, ID, type, note, avis, URL profil) sont **exclus** de tous les exports, quel que soit le profil.
+Si l'option « Données vendeur » est désactivée dans les paramètres, les champs vendeur (nom, ID, type, note, avis, URL profil, ancienneté) sont **exclus** de tous les exports, quel que soit le profil.
 
 ### Où trouver les fichiers
 - Onglet **Historique** → cliquez sur le bouton « Ouvrir le dossier » du job.

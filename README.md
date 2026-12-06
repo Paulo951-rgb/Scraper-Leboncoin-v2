@@ -1,8 +1,8 @@
-# Vendra
+# 🛒 Leboncoin Scraper Pro
 
 Application de bureau **Electron** pour scraper, explorer et analyser des annonces [Leboncoin.fr](https://www.leboncoin.fr) : capture automatisée des résultats de recherche, extraction structurée des annonces, enrichissement des descriptions, statistiques et carte géographique.
 
-> **Vendra** est un outil d'automatisation et de structuration de données destiné à faciliter le traitement de données auxquelles l'utilisateur est autorisé à accéder et à traiter. L'utilisateur reste responsable du respect des conditions d'utilisation, des droits applicables et de la réglementation concernant les données collectées. Ce logiciel ne fournit aucune autorisation d'accès ou de réutilisation des données de sites tiers.
+> **Leboncoin Scraper Pro** est un outil d'automatisation et de structuration de données destiné à faciliter le traitement de données auxquelles l'utilisateur est autorisé à accéder et à traiter. L'utilisateur reste responsable du respect des conditions d'utilisation, des droits applicables et de la réglementation concernant les données collectées. Ce logiciel ne fournit aucune autorisation d'accès ou de réutilisation des données de sites tiers.
 
 ---
 
@@ -25,7 +25,7 @@ Application de bureau **Electron** pour scraper, explorer et analyser des annonc
 
 ## 🎯 Présentation
 
-**Vendra** est une application desktop construite avec **Electron** (code multiplateforme) qui :
+**Leboncoin Scraper Pro** est une application desktop construite avec **Electron** (code multiplateforme) qui :
 
 1. **Capture** les résultats d'une recherche Leboncoin (Chromium piloté par Playwright).
 2. **Extrait** les annonces à partir du trafic réseau capturé (fichier `.har`).
@@ -59,8 +59,8 @@ L'utilisateur choisit parmi **3 profils de données** au moment du scraping :
 - 🏷️ **Catégorie** de l'annonce extraite à la fois sur la liste et la page de détail.
 - ⭐ **Note vendeur + nombre d'avis** extraits défensivement de l'objet `owner`.
 - 🔄 **Rotation de User-Agent** (10 UA réalistes en rotation aléatoire, fixé pour toute la durée d'une capture).
-- 🐢 **Mode de vitesse réglable, prudent par défaut** — « Moyen » (10 tâches parallèles, délai 0,9-1,6 s entre pages) par défaut, « Rapide » (15, 0,6-1,2 s) ou « Ultra-rapide » (20, 0,45-0,9 s) au choix. Bornes absolues : jamais plus de 20 tâches ni moins de 450 ms entre pages.
-- ⏳ **Rate limiting adaptatif** — backoff exponentiel si Leboncoin répond lentement ou bloque (403/429) ; réduction automatique de la concurrence (÷2 après un 429, −25 % après un 403) et respect du `Retry-After`.
+- 🚀 **3 presets de vitesse** (Moyen / Rapide / Ultra-rapide) pour l'enrichissement des descriptions.
+- ⏳ **Rate limiting adaptatif** — backoff exponentiel si Leboncoin répond lentement ou bloque (403/429).
 - ⏹️ **Arrêt préventif** après 3 blocages 403/429 consécutifs pendant l'enrichissement (sauvegarde des données collectées).
 - 🧾 **Codes d'erreurs structurés** (`errorCodes.js`) — chaque erreur est catégorisée (`NET_`, `HTTP_`, `CAPTCHA_`, `PARSE_`, `EXTRACTOR_`, `SESSION_`, `BROWSER_`, `STRUCTURE_`, `AD_`).
 
@@ -73,11 +73,11 @@ L'utilisateur choisit parmi **3 profils de données** au moment du scraping :
 ### Export & visualisation
 - 📄 Export **JSON** (avec checksum SHA-256) et **TXT** lisible.
 - 🔍 **Explorateur d'annonces** — filtres (mot-clé, prix, type de remise, type vendeur, note, likes, catégorie, ville), tri, vue tableau/grille, fiche détaillée (photos, description, vendeur, dates).
-- 📊 **Statistiques** — cartes colorées (Total, Prix Moyen/Médian/Min/Max, Livraison, Main Propre, Pro/Particulier) + 4 graphiques (Distribution des prix, Vendeurs, Top 10 Villes, Modes de Transaction). Onglet indépendant.
-- 🗺️ **Carte interactive** (Leaflet) — onglet **Carte** dédié, plein écran, filtre « remise main propre », géocodage via API Gouv France (cache borné + timeout 10s). Déduplication des annonces par id, marqueurs cliquables (fiche + annonce).
-- 📁 **Historique** complet des jobs, avec **ouverture directe du dossier de résultats** de chaque session et suppression.
+- 📊 **Statistiques** — cartes colorées (Total, Prix Moyen/Min/Max, Livraison, Main Propre, Pro/Particulier) + 4 graphiques (Distribution des prix, Vendeurs, Top 10 Villes, Modes de Transaction) + carte Leaflet.
+- 🗺️ **Carte interactive** (Leaflet) — répartition géographique avec filtre « remise main propre », géocodage via API Gouv France (cache + timeout 10s). Déduplication des annonces par id.
+- 📁 **Historique** complet des jobs avec suppression.
 - 🖥️ **Widget flottant** always-on-top (progression temps réel).
-- 🎨 **3 thèmes visuels** : Sombre, Clair, Graphite.
+- 🎨 **13 thèmes visuels**.
 - 📶 **Mode hors-ligne** — badge de connectivité, scraping désactivé mais historique consultable.
 - 📜 **Logs rotatifs** (un fichier par jour, rétention configurable) + console en direct avec mode normal/debug, auto-scroll, copie, vidage, compteur.
 - ❓ **Système d'aide intégré** — FAQ (accordéon), guide d'utilisation pas à pas et formulaire de feedback, accessibles depuis l'en-tête.
@@ -90,16 +90,16 @@ L'utilisateur choisit parmi **3 profils de données** au moment du scraping :
 Aucune connaissance technique requise. Vous n'avez **pas besoin de Node.js, npm ou d'un terminal**.
 
 ### Windows
-1. Téléchargez le fichier `.exe` d'installation (ou la version portable) depuis la page **GitHub Releases** du dépôt (`Releases` → dernière version → `Vendra Setup x.x.x.exe`).
+1. Téléchargez le fichier `.exe` d'installation (ou la version portable) depuis la page de téléchargement.
 2. Double-cliquez sur le `.exe` et suivez l'assistant d'installation (choix du dossier, raccourci bureau/menu démarrer).
-3. Lancez **Vendra** depuis le raccourci créé.
+3. Lancez **Leboncoin Scraper Pro** depuis le raccourci créé.
 4. Au premier lancement, un écran d'information légal s'affiche : lisez-le et acceptez-le.
 5. Le navigateur Chromium est **intégré à l'installeur** (aucun téléchargement au premier lancement). L'application vérifie sa présence et affiche un bandeau si le fichier est absent (installation incomplète).
 
 > **Note** : les installeurs sont produits pour **Windows x64 uniquement**. Aucun build macOS ou Linux n'est fourni par la configuration actuelle (`electron-builder --win`). Sur Windows ARM64, l'émulation x64 de Windows 11 est nécessaire.
 
 ### Version portable
-La version portable (`Vendra-Portable-x.x.x.exe`) est un **exécutable autonome** : il n'y a rien à décompresser ni à installer. Double-cliquez simplement dessus pour lancer l'application. Les données sont alors écrites dans un dossier `output/` à côté de l'exécutable.
+La version portable (`Leboncoin-Scraper-Pro-Portable-x.x.x.exe`) est un **exécutable autonome** : il n'y a rien à décompresser ni à installer. Double-cliquez simplement dessus pour lancer l'application. Les données sont alors écrites dans un dossier `output/` à côté de l'exécutable.
 
 > Le démarrage d'un exécutable portable (~260 Mo) peut prendre quelques secondes : l'archive embarquée est décompressée dans un dossier temporaire au premier lancement.
 
@@ -107,13 +107,13 @@ La version portable (`Vendra-Portable-x.x.x.exe`) est un **exécutable autonome*
 Chaque fichier `.exe` publié est accompagné de son empreinte SHA-256. Sous PowerShell :
 
 ```powershell
-Get-FileHash ".\Vendra Setup 1.0.0.exe" -Algorithm SHA256
+Get-FileHash ".\Leboncoin Scraper Pro Setup 1.0.0.exe" -Algorithm SHA256
 ```
 
 Comparez la valeur obtenue avec celle publiée dans les notes de version.
 
 ### Emplacement des données
-- **Version installée** : `Documents/Vendra/`
+- **Version installée** : `Documents/Leboncoin Scraper Pro/`
 - **Version portable / dev** : dossier `output/` à côté de l'exécutable.
 
 ---
@@ -128,7 +128,7 @@ Comparez la valeur obtenue avec celle publiée dans les notes de version.
 
 ```bash
 git clone <repo-url>
-cd vendra
+cd leboncoin-scraper-app
 npm install
 npx playwright install chromium
 ```
@@ -153,7 +153,6 @@ npm start
 | `npm run pack` | `electron-builder --dir` | Packaging local (non distribuable) — `prepack` prépare le Chromium |
 | `npm run dist` | `electron-builder --win` | Génère l'installeur + la version portable Windows — `predist` prépare le Chromium Windows |
 | `npm run build` | `electron-builder --win` | Alias de `dist` |
-| — | `node tools/verify-dist.js` | Vérifie un build `dist/` et écrit les `.sha256` (utilisé par la CI) |
 
 > Les scripts `prepack`/`predist`/`prebuild` (hooks npm automatiques) appellent `prepare-browsers.js` pour garantir que le Chromium embarqué correspond bien à la plateforme cible : sur un poste Windows, le Chromium hôte ; lors d'un build croisé Windows depuis Linux, le Chromium Windows (`--platform=win`).
 
@@ -175,17 +174,17 @@ npm start
 
 | Onglet | Description |
 |---|---|
-| 🚀 **Scraper** | Configuration du scraping (URL, pages, profil, options) + presets 1-clic + progression temps réel. La politique de performance (Ultra rapide) est fixe et affichée en lecture seule. |
+| 🚀 **Scraper** | Configuration du scraping (URL, pages, profil, vitesse, options) + presets 1-clic + progression temps réel. |
 | 📜 **Logs** | Console de logs en direct (info/warn/error/debug) avec mode normal/debug, auto-scroll, copie, vidage, compteur. |
-| 📁 **Historique** | Liste des scrapings passés + **ouverture du dossier de résultats** de la session + suppression. |
+| 📁 **Historique** | Liste des scrapings passés + accès aux fichiers (JSON/TXT) + suppression. |
 | 🔍 **Explorateur** | Filtres (mot-clé, prix, type de remise, type vendeur, note, likes, catégorie, ville), tri, vue tableau/grille, fiche détaillée. |
-| 📊 **Statistiques** | Cartes colorées + 4 graphiques (sessions sélectionnables). |
-| 🗺️ **Carte** | Carte interactive Leaflet plein écran, filtres, marqueurs cliquables. |
+| 📊 **Statistiques** | Cartes colorées + 4 graphiques + carte Leaflet. |
 
 ### Paramètres
 
-- **Thème** : 3 thèmes (Sombre, Clair, Graphite) avec aperçu temps réel.
-- **Vitesse de scraping** : « 🐢 Moyen » (recommandé, défaut : 10 tâches parallèles, délai 0,9-1,6 s entre pages), « ⚡ Rapide » (15, 0,6-1,2 s) ou « 🚀 Ultra-rapide » (20, 0,45-0,9 s). Les modes rapides augmentent le risque de blocage par le site (403 / CloudFront) — un avertissement s'affiche.
+- **Thème** : 13 thèmes (aperçu temps réel).
+- **Vitesse de scraping** : Moyen / Rapide / Ultra-rapide.
+- **Délai entre les pages** (ms, défaut 1000).
 - **Mode de capture** : invisible (headless) ou visible (sauf CAPTCHA qui bascule toujours en visible).
 - **Données vendeur** : exclusion systématique des champs vendeur.
 - **Nettoyage auto des .har** (jours, défaut 7).
@@ -236,7 +235,7 @@ Architecture standard **Electron** (main + renderer) avec un **sous-processus** 
 ## 📁 Structure du projet
 
 ```
-vendra/
+leboncoin-scraper-app/
 ├── package.json                          # Métadonnées, dépendances, scripts
 ├── test/
 │   └── regression.test.js                # Suite de non-régression (suite de non-régression)
@@ -287,10 +286,9 @@ vendra/
         ├── logsModule.js                # Onglet Logs (console temps réel)
         ├── historyModule.js            # Onglet Historique (jobs)
         ├── explorerModule.js           # Onglet Explorateur (table, filtres, modal)
-        ├── statsModule.js              # Onglet Statistiques (cartes + graphiques)
-        ├── mapModule.js                # Onglet Carte (Leaflet, géocodage, clusters)
+        ├── statsModule.js              # Onglet Stats (graphiques, carte)
         ├── helpModule.js                # Module d'aide (FAQ + guide + feedback)
-        ├── styles.css                    # Habillage + 3 thèmes (Sombre/Clair/Graphite)
+        ├── styles.css                    # Habillage + 13 thèmes + stat-cards
         └── vendor/                       # Bibliothèques locales (Leaflet, Chart.js) — hors CDN
 ```
 
@@ -315,8 +313,10 @@ Chaque annonce normalisée (dans `annonces.json`) :
   "vendeurNote": 4.8,
   "nombreAvis": 27,
   "vendeurUrlProfil": "https://www.leboncoin.fr/u/123456.htm",
+  "vendeurAncienneteJours": 120,
   "likes": 5,
   "datePublication": "2026-08-01T10:00:00Z",
+  "dateModification": null,
   "dateScraping": "2026-08-01T12:30:00Z",
   "etat": "Très bon état",
   "photosCount": 4,
@@ -341,7 +341,7 @@ Remplace les anciens champs `livraison` / `mainPropre` par une seule valeur cano
 
 | Profil | Description | Champs |
 |---|---|---|
-| **Défaut** | Scraping rapide et léger | Champs essentiels (id, title, url, prix, ville, codePostal, deliveryType, datePublication, dateScraping, vendeurNom, vendeurType, photosCount, **photosUrls**, description) |
+| **Défaut** | Scraping rapide et léger | 13 champs essentiels (id, title, url, prix, ville, codePostal, deliveryType, datePublication, dateScraping, vendeurNom, vendeurType, photosCount, description) |
 | **Maximum** | Toutes les données disponibles | Tous les champs exportables (~23 champs) |
 | **Personnalisé** | Choix de l'utilisateur | Sélection granulaire par catégorie |
 
@@ -363,55 +363,8 @@ npm run dist
 ```
 
 Produit dans `dist/` :
-- `Vendra Setup x.x.x.exe` — installeur NSIS (choix du dossier, raccourcis).
-- `Vendra-Portable-x.x.x.exe` — version portable autonome.
-
-### Vérifier un build
-
-```bash
-node tools/verify-dist.js --dir=dist
-```
-
-Contrôle que l'installeur, l'application packagée (`win-unpacked/` avec
-`app.asar` et `ffmpeg.dll`) et le Chromium embarqué sont bien présents, que les
-exécutables ont un en-tête PE valide et que l'installeur dépasse une taille
-plancher. Le script écrit les empreintes `.sha256` et sort en code `1` si un
-contrôle bloquant échoue — un build incomplet n'est jamais diffusé.
-
-### Compilation automatique (recommandée)
-
-Le build Windows est réalisé automatiquement par GitHub Actions
-(`.github/workflows/build-windows.yml`), sur un runner **Windows** — c'est la
-méthode la plus fiable : elle évite les problèmes de build croisé (Wine) et
-l'erreur `Error: spawn UNKNOWN` observée lors de la génération du désinstalleur
-sous Linux.
-
-- **Push sur `main` / pull request / déclenchement manuel** → build de test,
-  l'installeur est publié comme **artefact** téléchargeable de l'exécution
-  GitHub Actions (rétention 14 jours).
-- **Tag de version (`vX.Y.Z`)** → build puis **publication d'une GitHub Release**
-  contenant l'installeur NSIS, la version portable et leurs empreintes
-  `.sha256`.
-
-### Publier une version ⭐
-
-Pour publier une nouvelle version dans GitHub Releases :
-
-```bash
-# 1. mettre à jour la version dans package.json (ex. "1.0.1")
-git commit -am "chore: release 1.0.1"
-# 2. créer et pousser le tag de version
-git tag v1.0.1
-git push origin main v1.0.1
-```
-
-Le workflow se charge du reste : il compile sur Windows, vérifie l'installeur,
-puis crée la Release **`v1.0.1`** et y joint les fichiers. Aucun jeton n'est
-requis : le `GITHUB_TOKEN` fourni par GitHub Actions suffit (permission
-`contents: write` accordée uniquement au job de publication).
-
-> **Astuce** : un tag contenant un tiret (ex. `v1.0.1-beta.1`) crée une
-> *pre-release* GitHub, utile pour les versions de test.
+- `Leboncoin Scraper Pro Setup x.x.x.exe` — installeur NSIS (choix du dossier, raccourcis).
+- `Leboncoin-Scraper-Pro-Portable-x.x.x.exe` — version portable autonome.
 
 ### Configuration electron-builder
 
@@ -471,22 +424,19 @@ Résultat attendu : `=== RÉSULTAT : <N> réussis, 0 échoués ===`
 - Cliquez sur « Revérifier » dans le bandeau rouge après installation.
 
 ### Erreurs 403 / 429
-**Symptôme** : le scraping ou l'enrichissement s'arrête avec un message 403 (accès refusé) ou 429 (limitation de débit).
+**Symptôme** : le scraping s'arrête avec un message 403 (interdit) ou 429 (trop de requêtes).
 **Solution** :
-- Leboncoin a refusé ou limité temporairement les requêtes. **Patientez quelques minutes** avant de relancer — aucune reprise automatique agressive n'est faite (le `Retry-After` du serveur est respecté lorsqu'il est fourni).
-- **N'essayez pas de forcer la vitesse** : le logiciel **réduit automatiquement la concurrence** et applique un backoff dès qu'il détecte une limitation. Relancer en boucle aggrave le blocage. En cas de blocages répétés, repassez en mode **« Moyen »** (le plus prudent).
-- Réduisez le nombre de pages par job pour limiter les rafales de requêtes.
-- Après 3 blocages 403/429 consécutifs, l'enrichissement s'arrête automatiquement et **sauvegarde les annonces déjà extraites**.
-- Le job est alors signalé « **succès partiel** » (jamais « succès ») : les annonces restent exportables même si certaines descriptions manquent.
-- Aucun contournement (proxy d'évasion, rotation d'identité) n'est utilisé : le refus est rapporté tel quel.
+- Leboncoin bloque temporairement votre IP. Patientez quelques minutes avant de relancer.
+- Utilisez un proxy HTTP optionnel (champ « Proxy » dans le formulaire de scraping).
+- Réduisez la vitesse (Moyen au lieu de Rapide) et augmentez le délai entre les pages.
+- Après 3 blocages consécutifs, l'enrichissement s'arrête automatiquement et sauvegarde les données collectées.
 
 ### CAPTCHA
 **Symptôme** : une fenêtre visible s'ouvre avec un captcha (Arkose/FunCaptcha/Cloudflare).
 **Solution** :
 - Résolvez le captcha manuellement dans la fenêtre.
-- L'application détecte automatiquement la disparition du défi (polling du contenu toutes les 2s + confirmation anti-faux-positif), **puis vérifie réellement l'accès** (statut HTTP de la ressource) avant de reprendre.
-- Si l'accès reste refusé (HTTP 403/429) malgré la disparition visuelle du défi, l'opération s'arrête proprement avec un message explicite — aucun job « réussi » trompeur et aucune boucle de fenêtres.
-- La session n'est persistée que si l'accès est effectivement confirmé.
+- L'application détecte automatiquement la résolution (polling du contenu toutes les 2s + confirmation anti-faux-positif).
+- La fenêtre se ferme et le scraping reprend tout seul — vous n'avez rien d'autre à faire.
 
 ### Session expirée
 **Symptôme** : un job qui fonctionnait ne capture plus rien.

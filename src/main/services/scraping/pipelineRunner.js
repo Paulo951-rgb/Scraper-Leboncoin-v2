@@ -19,7 +19,7 @@ class PipelineRunner extends EventEmitter {
 
   run(options) {
     return new Promise((resolve, reject) => {
-      const { harPath, outDir, noDesc = false, limit, fresh = false, speed, headless = true, userAgent, profileId, profileFields, includeSellerData = true, baseOutDir } = options;
+      const { harPath, outDir, noDesc = false, limit, fresh = false, speed, headless = true, userAgent, profileId, profileFields, includeSellerData = true } = options;
 
       if (!harPath) return reject(new Error('harPath est requis pour exécuter le pipeline.'));
       if (!outDir) return reject(new Error('outDir est requis pour exécuter le pipeline.'));
@@ -44,10 +44,6 @@ class PipelineRunner extends EventEmitter {
           remainingArgs.push('--profile-fields', profileFields.join(','));
         }
         if (!includeSellerData) remainingArgs.push('--no-seller-data');
-        // BASE_OUT_DIR transmis explicitement : le pipeline forké n'a pas accès
-        // à `electron`, il ne peut donc pas importer config/constants. Ce chemin
-        // lui sert à localiser la session globale (global-session.json).
-        if (baseOutDir) remainingArgs.push('--base-out-dir', String(baseOutDir));
 
       this.emit('log', {
         level: 'info',
@@ -130,23 +126,6 @@ class PipelineRunner extends EventEmitter {
           const structuredErr = createError(errCode, errMessage, { exitCode: code, category: classifyError(errCode), stderr: truncate(stripAnsi(stderrTotal), 500) });
           this.emit('log', { level: 'error', message: `[${structuredErr.code}] ${errMessage}` });
           this.emit('log', { level: 'debug', message: `[pipelineRunner] Aucun résultat en ${elapsed} (code 2). STDERR : ${truncate(stripAnsi(stderrTotal), 500) || '(vide)'}` });
-          reject(new Error(`[${structuredErr.code}] ${errMessage}`));
-        } else if (code === 3) {
-          // Exit 3 : accès refusé (HTTP 403) pendant l'enrichissement. Les
-          // annonces de base ont pu être écrites — le message reste explicite.
-          const errCode = ErrorCodes.HTTP_ACCESS_REFUSED;
-          const errMessage = 'Enrichissement interrompu : accès refusé par le serveur (HTTP 403).';
-          const structuredErr = createError(errCode, errMessage, { exitCode: code, category: classifyError(errCode), stderr: truncate(stripAnsi(stderrTotal), 500) });
-          this.emit('log', { level: 'error', message: `[${structuredErr.code}] ${errMessage}` });
-          this.emit('log', { level: 'debug', message: `[pipelineRunner] Arrêt enrichissement en ${elapsed} (code 3, HTTP 403).` });
-          reject(new Error(`[${structuredErr.code}] ${errMessage}`));
-        } else if (code === 4) {
-          // Exit 4 : limitation de débit (HTTP 429) pendant l'enrichissement.
-          const errCode = ErrorCodes.HTTP_RATE_LIMITED;
-          const errMessage = 'Enrichissement interrompu : requête limitée par le serveur (HTTP 429).';
-          const structuredErr = createError(errCode, errMessage, { exitCode: code, category: classifyError(errCode), stderr: truncate(stripAnsi(stderrTotal), 500) });
-          this.emit('log', { level: 'error', message: `[${structuredErr.code}] ${errMessage}` });
-          this.emit('log', { level: 'debug', message: `[pipelineRunner] Arrêt enrichissement en ${elapsed} (code 4, HTTP 429).` });
           reject(new Error(`[${structuredErr.code}] ${errMessage}`));
         } else {
           // Classifie l'erreur selon le code de sortie pour un diagnostic structuré.

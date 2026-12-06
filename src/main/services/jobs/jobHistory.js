@@ -5,7 +5,6 @@ const path = require('path');
 const { AdStats } = require('../analysis/adStats');
 const { JOBS_DIR } = require('../../config/constants');
 const { readWithChecksum } = require('../../utils/integrity');
-const { parsePriceString } = require('../scraping/adFields');
 
 /**
  * Analyse l'historique complet des jobs pour détecter les changements par
@@ -25,67 +24,25 @@ const { parsePriceString } = require('../scraping/adFields');
  */
 function buildAdHistory(allJobs) {
   const byAd = new Map(); // id → array of { jobId, jobDate, ad }
-  // Bornes anti-DoS : un annonces.json corrompu ou volontairement énorme ne doit
-  // pas faire exploser la mémoire du processus principal (cette fonction est
-  // appelée sur TOUTES les annonces de TOUTES les sessions). On borne donc
-  // l'entrée, et on tronque les occurrences mémorisées par annonce : seules la
-  // première et la dernière occurrence servent au calcul.
-  const MAX_JOBS = 5000;
-  const MAX_ADS_PER_JOB = 50000;
-  const MAX_OCCURRENCES_PER_AD = 32;
-  const jobs = Array.isArray(allJobs) ? allJobs.slice(0, MAX_JOBS) : [];
-  for (const job of jobs) {
+  for (const job of allJobs) {
     if (!job || !Array.isArray(job.ads)) continue;
-    for (const a of job.ads.slice(0, MAX_ADS_PER_JOB)) {
+    for (const a of job.ads) {
       if (!a || !a.id) continue;
       const id = String(a.id);
       if (!byAd.has(id)) byAd.set(id, []);
-      const occ = byAd.get(id);
-      if (occ.length < MAX_OCCURRENCES_PER_AD) {
-        occ.push({ jobId: job.id, jobDate: job.date || job.id, ad: a });
-      } else {
-        // Conserve la plus récente sans faire croître la liste indéfiniment.
-        occ[occ.length - 1] = { jobId: job.id, jobDate: job.date || job.id, ad: a };
-      }
+      byAd.get(id).push({ jobId: job.id, jobDate: job.date || job.id, ad: a });
     }
   }
 
   const result = [];
   for (const [id, occurrences] of byAd.entries()) {
-    // Tri chronologique. `jobDate` est une date AFFICHÉE au format FR
-    // (jj/mm/aaaa) : un tri lexicographique est FAUX (01/02/2026 < 12/01/2026
-    // alors que février est postérieur à janvier). On dérive donc un instant
-    // fiable depuis l'horodatage ISO présent dans l'id du job (job-<ISO>), avec
-    // repli sur la date FR parsée, puis sur la chaîne brute.
-    const _timeOf = (o) => {
-      const m = String(o.jobId || '').match(/^job-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})/);
-      if (m) return Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`);
-      const fr = String(o.jobDate || '').match(/^(\d{2})\/(\d{2})\/(\d{4})(?: à (\d{2}):(\d{2}))?/);
-      if (fr) return Date.parse(`${fr[3]}-${fr[2]}-${fr[1]}T${fr[4] || '00'}:${fr[5] || '00'}:00Z`);
-      return NaN;
-    };
-    occurrences.sort((a, b) => {
-      const ta = _timeOf(a);
-      const tb = _timeOf(b);
-      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
-      return String(a.jobDate).localeCompare(String(b.jobDate));
-    });
+    // Tri chronologique (jobs triés par id décroissant → on remet en croissant)
+    occurrences.sort((a, b) => String(a.jobDate).localeCompare(String(b.jobDate)));
     const first = occurrences[0];
     const last = occurrences[occurrences.length - 1];
 
-    // Prix : le modèle expose un NOMBRE, mais d'anciens jobs (ou un fichier
-    // édité) peuvent contenir une chaîne au format français (« 1 250 € »,
-    // « 1.299,99 »). `parseFloat` seul tronque silencieusement ces formes
-    // (parseFloat('1 250 €') === 1) → aucun changement de prix détecté. On
-    // réutilise parsePriceString (même convention que le pipeline/AdStats).
-    const _priceOf = (ad) => {
-      const raw = ad.prix ?? ad.price;
-      if (typeof raw === 'number') return raw;
-      if (typeof raw === 'string') return parsePriceString(raw);
-      return NaN;
-    };
-    const priceFirst = _priceOf(first.ad);
-    const priceLast = _priceOf(last.ad);
+    const priceFirst = typeof (first.ad.prix ?? first.ad.price) === 'number' ? first.ad.prix ?? first.ad.price : parseFloat(first.ad.prix ?? first.ad.price);
+    const priceLast = typeof (last.ad.prix ?? last.ad.price) === 'number' ? last.ad.prix ?? last.ad.price : parseFloat(last.ad.prix ?? last.ad.price);
     let priceChange = null;
     if (Number.isFinite(priceFirst) && Number.isFinite(priceLast) && priceFirst !== priceLast) {
       const delta = priceLast - priceFirst;
@@ -173,7 +130,6 @@ class JobHistoryManager {
       const jsonPath = path.join(resultsDir, 'annonces.json');
       const txtPath = path.join(resultsDir, 'annonces.txt');
       const exportMetaPath = path.join(resultsDir, 'export-meta.json');
-      const reportPath = path.join(resultsDir, 'report.json');
 
       let rawAds = [];
       // Formatage lisible : le nom du dossier est job-<ISO> (ex: job-2026-08-12T02-21-16-123Z).
@@ -201,20 +157,6 @@ class JobHistoryManager {
 
       const { stats, ads: enrichedAds } = AdStats.analyze(rawAds);
 
-      // Rapport de session (durée par phase, mesures de performance, journal
-      // réseau). Lecture tolérante : un report.json absent ou corrompu ne doit
-      // pas empêcher l'affichage de l'historique.
-      const report = (() => {
-        try {
-          if (fs.existsSync(reportPath)) {
-            const r = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-            return (r && typeof r === 'object') ? r : null;
-          }
-        } catch { /* silencieux : report illisible */ }
-        return null;
-      })();
-      const durationMs = report?.performance?.totalMs != null ? report.performance.totalMs : null;
-
       jobs.push({
         id: entry.name,
         date: dateFormatted,
@@ -224,9 +166,6 @@ class JobHistoryManager {
         jobDir: jobPath,
         resultsDir,
         integrityWarning,
-        durationMs,
-        exitCode: report?.exitCode ?? null,
-        reportAvailable: !!report,
         files: {
           json: fs.existsSync(jsonPath) ? jsonPath : null,
           txt: fs.existsSync(txtPath) ? txtPath : null,

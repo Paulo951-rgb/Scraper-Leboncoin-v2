@@ -4,11 +4,11 @@
 
 | Composant | Technologie | Rôle |
 |---|---|---|
-| Shell applicatif | **Electron 44** | App web comme application desktop native (main + renderer, contextIsolation, sandbox) |
-| Scraping | **Playwright 1.64** (Chromium) | Pilotage du navigateur, capture réseau HAR |
+| Shell applicatif | **Electron 28** | App web comme application desktop native (main + renderer, contextIsolation, sandbox) |
+| Scraping | **Playwright 1.41** (Chromium) | Pilotage du navigateur, capture réseau HAR |
 | Graphiques | **Chart.js** | Distribution des prix, vendeurs, top villes, modes de transaction |
 | Carte | **Leaflet** | Carte interactive des annonces (géocodage via API Gouv France) |
-| Build | **electron-builder 26** | Génération du `.exe` Windows (NSIS + portable) |
+| Build | **electron-builder 24** | Génération du `.exe` Windows (NSIS + portable) |
 | Tests | **Node.js natif** | Suite de non-régression (sans framework externe) |
 
 > **Aucune dépendance IA** : pas d'Ollama, pas de LLM, pas de vision, pas de cloud. L'application est 100% locale.
@@ -36,8 +36,7 @@ Renderer process
   ├── Logs tab (real-time logs)
   ├── History tab (job list)
   ├── Explorer tab (ads table/grid, filters, detail)
-  ├── Stats tab (cards + charts)
-  └── Map tab (Leaflet, geocoding, clusters)
+  └── Stats tab (charts, map)
 ```
 
 ### Main process (`src/main/`)
@@ -60,12 +59,11 @@ Le renderer est le processus Chromium sandboxé. Il n'a **aucun accès direct à
 L'UI est organisée en **sidebar** + modules :
 - `app.js` — orchestration, sidebar, routage.
 - `appState.js` — état global du renderer.
-- `scraperModule.js` — onglet Scraper (URL, pages, profil, presets, options ; mode de performance fixe affiché en lecture seule).
+- `scraperModule.js` — onglet Scraper (URL, pages, profil, vitesse, presets).
 - `logsModule.js` — onglet Logs (console temps réel, filtrage, auto-scroll).
 - `historyModule.js` — onglet Historique (jobs, ouverture dossier, suppression).
 - `explorerModule.js` — onglet Explorateur (table, grille, filtres, tri, fiche détaillée).
-- `statsModule.js` — onglet Statistiques (cartes + 4 graphiques ; sélection de sessions).
-- `mapModule.js` — onglet Carte (Leaflet plein écran, géocodage API Gouv, clusters, marqueurs cliquables).
+- `statsModule.js` — onglet Stats (cartes, graphiques, carte Leaflet).
 - `helpModule.js` — module d'aide (FAQ, guide, feedback).
 - `utils.js` — utilitaires (escapeHtml, escapePath, formatage).
 
@@ -112,8 +110,10 @@ Chaque annonce normalisée (dans `annonces.json`) :
   "vendeurNote": 4.8,
   "nombreAvis": 27,
   "vendeurUrlProfil": "https://www.leboncoin.fr/u/123456.htm",
+  "vendeurAncienneteJours": 120,
   "likes": 5,
   "datePublication": "2026-08-01T10:00:00Z",
+  "dateModification": null,
   "dateScraping": "2026-08-01T12:30:00Z",
   "etat": "Très bon état",
   "photosCount": 4,
@@ -121,12 +121,6 @@ Chaque annonce normalisée (dans `annonces.json`) :
   "description": "Texte complet..."
 }
 ```
-
-> Note : `vendeurAncienneteJours` et `dateModification` ne font plus partie du
-> modèle d'export utilisateur (retirés des profils, de l'interface et des
-> statistiques). L'ancienneté du compte reste calculée en interne pour le
-> diagnostic mais n'est jamais écrite dans `annonces.json`/`annonces.txt`. Des
-> fichiers plus anciens contenant ces clés restent lisibles sans erreur.
 
 ### Champ `deliveryType`
 
@@ -144,8 +138,8 @@ Valeurs canoniques :
 
 | Profil | Description | Champs |
 |---|---|---|
-| **Défaut** | Scraping rapide et léger | champs essentiels (dont photosUrls, toujours incluses) |
-| **Maximum** | Toutes les données disponibles | tous les champs exportables |
+| **Défaut** | Scraping rapide et léger | 13 champs essentiels |
+| **Maximum** | Toutes les données disponibles | ~23 champs |
 | **Personnalisé** | Choix de l'utilisateur | Sélection granulaire par catégorie |
 
 ### Convention

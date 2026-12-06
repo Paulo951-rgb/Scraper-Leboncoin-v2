@@ -14,30 +14,25 @@
 const fs = require('fs');
 const path = require('path');
 const { sleep, atomicWriteFileSync, cleanText } = require('../../utils/helpers');
-const { summarizeAds, summarizeHarEntries, truncate, formatBytes, formatMs, describeError } = require('../../utils/diagnostics');
+const { summarizeAds, summarizeHarEntries, truncate, formatBytes, formatMs } = require('../../utils/diagnostics');
 const { getRandomUserAgent } = require('./userAgents');
-const {
-  createStealthProfile,
-  applyStealthToContext,
-  clientHeadersFor,
-  detectCloudFrontBlock,
-  detectRestrictionPage,
-  launchOptionsFor,
-} = require('./stealthProfile');
 const { writeWithChecksum } = require('../../utils/integrity');
 const { AdaptiveRateLimiter } = require('../../utils/rateLimiter');
 const adFields = require('./adFields');
 const { ErrorCodes, createError } = require('./errorCodes');
 const { filterAdByFields, toReadableBlock } = require('../exporting/exportFields');
 const { DEFAULT_PROFILE_FIELDS } = require('../exporting/dataProfiles');
-const { PIPELINE_DEFAULTS, getScrapingPolicy, clampConcurrency, clampBlockBackoffMs, BLOCK_THRESHOLD, BACKOFF } = require('../../config/scraping');
-const { CircuitBreaker } = require('./circuitBreaker');
-const { NetworkJournal } = require('./networkJournal');
-const { getJobSessionPathFromResults, getGlobalSessionPath, isSessionRestricted } = require('./sessionPaths');
-const { isSafeFetchDestination } = require('../../utils/urlSecurity');
 
-// Valeurs par défaut du pipeline, centralisées dans config/scraping.js.
-const DEFAULTS = Object.freeze({ ...PIPELINE_DEFAULTS });
+const DEFAULTS = Object.freeze({
+  // Valeurs par défaut pour les options du pipeline.
+  minDelayMs: 500,
+  maxDelayMs: 1000,
+  headless: false,
+  outDir: '.',
+  concurrency: 10,
+  recycleContextEvery: 200, // Recycler la mémoire tous les 200 produits extraits
+  includeSellerData: true,
+});
 
 class CliError extends Error {}
 
@@ -66,9 +61,7 @@ function parseArgs(argv) {
       case '--out':
         opts.outDir = argv[++i];
         break;
-      case '--speed':
-        // Mode de vitesse (moyen / rapide / ultra-rapide). Un mode inconnu est
-        // normalisé vers « moyen » par getScrapingPolicy (repli sûr).
+       case '--speed':
         opts.speed = argv[++i];
         break;
       case '--user-agent':
@@ -77,12 +70,6 @@ function parseArgs(argv) {
       case '--profile-id':
         // 'default' | 'maximum' | 'custom'
         opts.profileId = argv[++i];
-        break;
-      case '--base-out-dir':
-        // BASE_OUT_DIR transmis par le main process : le pipeline forké n'a pas
-        // accès à `electron`/`app`, donc il ne peut pas importer config/constants.
-        // Ce chemin lui sert à localiser la session globale (global-session.json).
-        opts.baseOutDir = argv[++i];
         break;
         case '--profile-fields':
           // Liste de clés séparées par des virgules. Liste concrète de champs à
@@ -258,43 +245,6 @@ const ALLOWED_FETCH_HOSTS = [
   'leboncoindirect.com', 'www.leboncoindirect.com',
 ];
 
-/**
- * Analyse l'en-tête `Retry-After` (RFC 9110) et renvoie le délai en millisecondes.
- * Accepte soit un nombre de secondes, soit une date HTTP.
- * @param {string|null|undefined} headerValue
- * @returns {number|null} délai en ms (>= 0), ou null si absent/invalide.
- */
-function parseRetryAfterMs(headerValue) {
-  if (headerValue == null || headerValue === '') return null;
-  const s = String(headerValue).trim();
-  // Forme « delta-seconds »
-  if (/^\d+$/.test(s)) {
-    const secs = parseInt(s, 10);
-    return Number.isFinite(secs) ? Math.min(secs, 24 * 3600) * 1000 : null;
-  }
-  // Forme date HTTP (ex. « Wed, 21 Oct 2026 07:28:00 GMT »)
-  const dateMs = Date.parse(s);
-  if (Number.isFinite(dateMs)) {
-    return Math.max(0, Math.min(dateMs - Date.now(), 24 * 3600 * 1000));
-  }
-  return null;
-}
-
-/**
- * Calcule la concurrence effective après un lot bloqué (403/429).
- * Fonction PURE (testable sans navigateur) : la concurrence ne peut que
- * DIMINUER et jamais descendre sous 1. Un 429 (limitation de débit) réduit de
- * moitié, un 403 (accès refusé) réduit de 25 %. Elle n'est jamais relevée.
- * @param {number} current concurrence effective actuelle
- * @param {{is429?:boolean}} [info]
- * @returns {number} concurrence à appliquer au lot suivant
- */
-function nextConcurrencyAfterBlock(current, info = {}) {
-  const cur = Number.isFinite(current) && current >= 1 ? Math.floor(current) : 1;
-  const factor = info.is429 ? 0.5 : 0.75;
-  return Math.max(1, Math.floor(cur * factor));
-}
-
 function isFetchUrlAllowed(urlStr) {
   try {
     const u = new URL(urlStr);
@@ -387,10 +337,10 @@ function detectStructureChanges(rawAds, logger) {
  * Structure v3 (SCRAPING PUR, indépendant de l'IA) :
  *   id, title, url, prix,
  *   city, zipcode,
- *   vendeurNom, vendeurType, vendeurId, vendeurNote, vendeurUrlProfil,
+ *   vendeurNom, vendeurType, vendeurId, vendeurNote, vendeurUrlProfil, vendeurAncienneteJours,
  *   livraison, mainPropre,
  *   likes,
- *   datePublication, dateScraping,
+ *   datePublication, dateModification, dateScraping,
  *   etat,
  *   photosCount, photosUrls,
  *   description
@@ -440,13 +390,6 @@ function normalizeAd(raw) {
     prix,
     city: city || null,
     zipcode: zipcode || null,
-    // Alias « métier » de la localisation, écrits EN PLUS de city/zipcode.
-    // Le modèle reste city/zipcode (compatibilité ascendante) mais l'export
-    // JSON et l'interface (explorateur, fiche, carte) lisent ville/codePostal
-    // de façon cohérente : sans ces alias, la ville s'affichait « Inconnue »
-    // alors que la donnée était bien extraite.
-    ville: city || null,
-    codePostal: zipcode || null,
 
     vendeurNom: seller.nom,
     vendeurType: seller.type,
@@ -454,6 +397,7 @@ function normalizeAd(raw) {
     vendeurNote: seller.note,
     nombreAvis: seller.nombreAvis,
     vendeurUrlProfil: seller.urlProfil,
+    vendeurAncienneteJours: seller.ancienneteJours,
 
     livraison: transaction.livraison,
     mainPropre: transaction.mainPropre,
@@ -462,12 +406,13 @@ function normalizeAd(raw) {
     likes,
 
     datePublication: dates.publication,
+    dateModification: dates.modification,
     dateScraping: scrapedAt,
 
     etat,
 
-    photosCount: raw && raw.images != null ? photos.count : null,
-    photosUrls: raw && raw.images != null ? photos.urls : null,
+    photosCount: photos.count,
+    photosUrls: photos.urls,
 
     description,
 
@@ -487,13 +432,8 @@ function normalizeAd(raw) {
 // extrait sur une page quand l'autre occurrence de l'annonce ne le contient pas.
 function mergeKeepingNonNull(existing, incoming) {
   const merged = { ...existing, ...incoming };
-  // « Vide » = null/undefined MAIS AUSSI un tableau vide (ex. photosUrls=[]).
-  // Un tableau vide est une absence de données, pas une valeur : le traiter
-  // comme non-null faisait écraser une liste de photos déjà extraite par []
-  // provenant d'une occurrence moins riche de la même annonce (perte de données).
-  const isEmpty = (v) => v == null || (Array.isArray(v) && v.length === 0);
   for (const key of Object.keys(merged)) {
-    if (!isEmpty(existing[key]) && isEmpty(incoming[key])) {
+    if (existing[key] != null && incoming[key] == null) {
       merged[key] = existing[key];
     }
   }
@@ -502,89 +442,7 @@ function mergeKeepingNonNull(existing, incoming) {
   const existingKeys = existing.raw && typeof existing.raw === 'object' ? Object.keys(existing.raw).length : 0;
   const incomingKeys = incoming.raw && typeof incoming.raw === 'object' ? Object.keys(incoming.raw).length : 0;
   merged.raw = incomingKeys > existingKeys ? incoming.raw : existing.raw;
-
-  // deliveryType est DÉRIVÉ de (livraison, mainPropre). Après fusion, les deux
-  // booléens peuvent provenir de deux occurrences différentes (ex. livraison
-  // d'une liste + main propre d'une page de détail) : recalculer l'unifié évite
-  // un deliveryType périmé (ex. « livraison » alors que les_deux est vrai).
-  // On ne touche pas à deliveryType si aucun des deux booléens n'est présent
-  // (annonce sans info de transaction → on préserve l'existant).
-  if (merged.livraison != null || merged.mainPropre != null) {
-    merged.deliveryType = adFields.computeDeliveryType(merged.livraison, merged.mainPropre);
-  }
   return merged;
-}
-
-function parseHtmlDescription(html, adId) {
-  if (!html) return { description: null, livraison: null, mainPropre: null, note: null, etat: null, nombreAvis: null, urlProfil: null, vendeurNom: null, vendeurType: null, vendeurId: null };
-  const match = html.match(/<script\s+id="__NEXT_DATA__"\s+type="application\/json">\s*([\s\S]*?)\s*<\/script>/i);
-  if (match && match[1]) {
-    try {
-      const nextData = JSON.parse(match[1]);
-      const found = findAdsIterative(nextData);
-      // Rapprochement STRICT sur l'ID demandé : l'ancien repli `found[0]`
-      // attribuait la description/le vendeur d'une AUTRE annonce lorsque l'ID
-      // cherché était absent de la page (page de détail d'une annonce supprimée,
-      // redirection, structure inattendue). C'était une corruption silencieuse :
-      // une annonce recevait les données d'une autre. On ne renvoie donc RIEN
-      // (champs null) si l'ID attendu est fourni mais introuvable ; le repli
-      // `found[0]` n'est conservé que pour un appel sans identifiant.
-      const wanted = adId != null ? String(adId) : null;
-      const target = wanted
-        ? found.find((c) => String(c.list_id || c.id) === wanted)
-        : found[0];
-      if (!target) {
-        return { description: null, livraison: null, mainPropre: null, note: null, etat: null, nombreAvis: null, urlProfil: null, vendeurNom: null, vendeurType: null, vendeurId: null };
-      }
-      const body = target?.body || target?.description;
-      const descriptionText = (typeof body === 'string') ? body : (body && typeof body.text === 'string' ? body.text : null);
-
-      const transaction = target ? adFields.extractTransaction(target) : null;
-      const seller = target ? adFields.extractSeller(target) : null;
-      const etat = target ? adFields.extractCondition(target) : null;
-
-      // La page de détail expose des données vendeur plus riches que la liste
-      // de recherche (note, nombre d'avis, URL du profil). On les remonte
-      // TOUTES : auparavant seule `note` était extraite, donc nombreAvis /
-      // vendeurUrlProfil restaient null même quand le détail les contenait.
-      return {
-        description: descriptionText ? cleanText(descriptionText) : null,
-        livraison: transaction ? transaction.livraison : null,
-        mainPropre: transaction ? transaction.mainPropre : null,
-        note: seller ? seller.note : null,
-        nombreAvis: seller ? seller.nombreAvis : null,
-        urlProfil: seller ? seller.urlProfil : null,
-        vendeurNom: seller ? seller.nom : null,
-        vendeurType: seller ? seller.type : null,
-        vendeurId: seller ? seller.id : null,
-        etat,
-      };
-    } catch { /* Ignorer */ }
-  }
-  return { description: null, livraison: null, mainPropre: null, note: null, etat: null, nombreAvis: null, urlProfil: null, vendeurNom: null, vendeurType: null, vendeurId: null };
-}
-
-// Applique les champs extraits d'une page de détail à une annonce SANS écraser
-// une valeur déjà renseignée (non-nulle) par une valeur absente. Recalcule
-// `deliveryType` dès qu'un des deux booléens de transaction a été touché.
-// Fonction PURE (mutation de `ad` uniquement) → testable sans navigateur.
-// Renvoie true si au moins un champ a été complété.
-function applyDetailFields(ad, parsed) {
-  let enriched = false;
-  const fill = (key, val) => { if (val != null && ad[key] == null) { ad[key] = val; enriched = true; } };
-  fill('livraison', parsed.livraison);
-  fill('mainPropre', parsed.mainPropre);
-  fill('vendeurNote', parsed.note);
-  fill('nombreAvis', parsed.nombreAvis);
-  fill('vendeurUrlProfil', parsed.urlProfil);
-  fill('vendeurNom', parsed.vendeurNom);
-  fill('vendeurType', parsed.vendeurType);
-  fill('vendeurId', parsed.vendeurId);
-  if (parsed.etat && !ad.etat) { ad.etat = parsed.etat; enriched = true; }
-  if (parsed.livraison != null || parsed.mainPropre != null) {
-    ad.deliveryType = adFields.computeDeliveryType(ad.livraison, ad.mainPropre);
-  }
-  return enriched;
 }
 
 function mergeDuplicates(ads, logger) {
@@ -613,72 +471,18 @@ function mergeDuplicates(ads, logger) {
 // ENRICHISSEMENT DES DESCRIPTIONS BATCHING IN-PAGE
 // -------------------------------------------------------------------------
 
-// Champs du modèle fournis UNIQUEMENT par la page de détail (jamais par la
-// liste de recherche, mesuré sur fixtures). Une annonce ne justifie une
-// requête de détail que pour l'un d'eux, ET seulement s'il est demandé.
-const DETAIL_ONLY_MODEL_KEYS = ['vendeurNote', 'nombreAvis', 'vendeurUrlProfil', 'etat', 'livraison', 'mainPropre'];
-
-/**
- * Résout la liste des champs demandés par le profil de données transmis au
- * pipeline (opts.profileId / opts.profileFields / opts.includeSellerData).
- * Retourne les clés du MODÈLE (normalizeAd) : les clés d'export sans homonyme
- * sont traduites via MODEL_KEY_FOR_EXPORT (`vendeurNbAvis` → `nombreAvis`).
- * @param {{profileId?:string, profileFields?:string[]|null, includeSellerData?:boolean}} opts
- * @returns {string[]} clés de modèle demandées
- */
-function computeRequestedFields(opts) {
-  const { getProfileFields } = require('../exporting/dataProfiles');
-  const { MODEL_KEY_FOR_EXPORT, SELLER_FIELD_KEYS } = require('../exporting/exportFields');
-  let fields = getProfileFields(opts.profileId || 'default', opts.profileFields || null);
-  if (opts.includeSellerData === false) {
-    fields = fields.filter((k) => !SELLER_FIELD_KEYS.has(k));
-  }
-  const resolved = new Set();
-  for (const key of fields) {
-    resolved.add(MODEL_KEY_FOR_EXPORT[key] || key);
-  }
-  return [...resolved];
-}
-
-/**
- * Renvoie la sous-liste des champs demandés qui ne proviennent QUE de la page
- * de détail. Fonction PURE (testable sans navigateur).
- * @param {string[]} requestedFields clés de modèle demandées
- * @returns {string[]}
- */
-function detailFieldsNeeded(requestedFields) {
-  const requested = new Set(requestedFields || []);
-  const needed = new Set();
-  for (const k of DETAIL_ONLY_MODEL_KEYS) {
-    if (requested.has(k)) needed.add(k);
-  }
-  // `deliveryType` (clé d'export) est calculé à partir des DEUX booléens
-  // internes `livraison`/`mainPropre` : demander deliveryType = demander la paire.
-  if (requested.has('deliveryType')) {
-    needed.add('livraison');
-    needed.add('mainPropre');
-  }
-  return [...needed];
-}
-
 class DescriptionEnricher {
   constructor(opts, logger) {
     this.opts = opts;
     this.logger = logger;
-    // Disjoncteur explicite : remplace les compteurs dispersés
-    // (consecutiveBlocks/shouldStopAll). États normal→slowed→blocked→stopped.
-    this.circuit = new CircuitBreaker({ blockThreshold: BLOCK_THRESHOLD });
-    // Journal réseau structuré (compteurs objectifs pour report.json).
-    this.journal = opts.journal || new NetworkJournal();
+    this.consecutiveBlocks = 0;
+    this.shouldStopAll = false;
     // 🛑 FIX : UA FIXE pour toute la durée de l'enrichissement. Avant,
     // getRandomUserAgent() était appelé dans createStealthContext → UA différent
     // à chaque recyclage de contexte (tous les 200 produits). Le UA choisi ici
     // peut être fourni par HarCapturer (opts.userAgent) pour garantir la cohérence
     // d'empreinte avec la phase de capture (mêmes cookies + même UA → 403 évité).
     this._userAgent = opts.userAgent || getRandomUserAgent();
-    // Empreinte client cohérente (UA ↔ Sec-CH-UA ↔ JS) partagée par tous les
-    // contextes d'enrichissement ET utilisée pour les fetch de page de détail.
-    this._profile = createStealthProfile(this._userAgent);
     // Annulation coopérative : le PipelineRunner envoie SIGINT au sous-processus.
     // Sans ce drapeau, Node quittait immédiatement (pas de handler SIGINT) →
     // les checkpoints d'enrichissement n'étaient pas rejoués. On intercepte le
@@ -686,22 +490,15 @@ class DescriptionEnricher {
     this.cancelled = false;
     this._onSigint = () => {
       this.cancelled = true;
-      // markCancelled (et non state='stopped' direct) : distingue une annulation
-      // d'un blocage d'accès → stopInfo() reste null, pas d'exit code 3/4 ni de
-      // « succès partiel » mensonger.
-      this.circuit.markCancelled();
+      this.shouldStopAll = true;
       this.logger.warn('⏹️ SIGINT reçu — arrêt de l\'enrichissement, sauvegarde des données partielles.');
     };
     process.once('SIGINT', this._onSigint);
     // Rate limiting adaptatif : ajuste dynamiquement les délais selon les
-    // signaux du serveur (latence, 429/403, erreurs réseau). `baseDelayMs` est le
-    // délai de BASE (= enrichMinDelayMs du preset, jamais 50-200 ms) ; le backoff
-    // après blocage monte base × 2^N jusqu'à `blockBackoffMaxMs` (plafond élevé,
-    // ex. 45 s) pour réellement freiner une rafale de 403/429.
+    // signaux du serveur (latence, 429/403, erreurs réseau).
     this.rateLimiter = new AdaptiveRateLimiter({
       baseDelayMs: opts.minDelayMs || 800,
       maxDelayMs: opts.maxDelayMs || 8000,
-      blockMaxDelayMs: opts.blockBackoffMaxMs || opts.maxDelayMs || 8000,
       slowThresholdMs: 3000,
       logger,
     });
@@ -721,11 +518,7 @@ class DescriptionEnricher {
 
     const sequential = this.opts.sequential === true;
     const fetchTimeoutMs = this.opts.fetchTimeoutMs || 15000;
-    // En-têtes client crédibles (Accept, Accept-Language, Sec-CH-UA, Sec-Fetch-*,
-    // Referer). Un fetch « nu » (sans ces en-têtes) est un signal de robot que
-    // CloudFront/anti-bot exploite ; on reproduit la requête d'un vrai clic.
-    const headers = clientHeadersFor(this._profile);
-    return await page.evaluate(async ({ items, seq, timeoutMs, headers }) => {
+    return await page.evaluate(async ({ items, seq, timeoutMs }) => {
       const results = {};
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -744,8 +537,7 @@ class DescriptionEnricher {
       }
 
       if (seq) {
-        for (let idx = 0; idx < items.length; idx++) {
-          const item = items[idx];
+        for (const item of items) {
           try {
             // Double vérification côté navigateur (défense en profondeur).
             const u = new URL(item.url);
@@ -753,19 +545,12 @@ class DescriptionEnricher {
               results[item.id] = { error: 'BLOCKED_URL' };
               continue;
             }
-            const res = await fetchWithTimeout(item.url, { headers }, timeoutMs);
+            const res = await fetchWithTimeout(item.url, {
+              headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
+            }, timeoutMs);
             if (!res.ok) {
-              if (res.status === 403) {
-                results[item.id] = { error: 'BLOCKED_403', status: 403 };
-              } else if (res.status === 429) {
-                // On remonte l'en-tête Retry-After tel quel : il sera interprété
-                // par le main process (parseRetryAfterMs) qui applique une pause
-                // inter-batch. Le délai n'est PAS appliqué côté navigateur pour
-                // ne pas bloquer la page pendant plusieurs minutes.
-                results[item.id] = { error: 'BLOCKED_429', status: 429, retryAfter: res.headers.get('retry-after') };
-              } else {
-                results[item.id] = { error: 'HTTP_' + res.status, status: res.status };
-              }
+              if (res.status === 403 || res.status === 429) results[item.id] = { error: 'BLOCKED_403' };
+              else results[item.id] = { error: 'HTTP_' + res.status };
             } else {
               const html = await res.text();
               results[item.id] = { html };
@@ -773,9 +558,7 @@ class DescriptionEnricher {
           } catch (e) {
             results[item.id] = { error: e.message };
           }
-          // indexOf() était O(n) → boucle O(n²) sur de gros lots ; l'index
-          // courant remplace ce parcours (Thème 7 perf).
-          if (idx < items.length - 1) {
+          if (items.indexOf(item) < items.length - 1) {
             await sleep(800 + Math.random() * 1000);
           }
         }
@@ -787,15 +570,12 @@ class DescriptionEnricher {
               results[item.id] = { error: 'BLOCKED_URL' };
               return;
             }
-            const res = await fetchWithTimeout(item.url, { headers }, timeoutMs);
+            const res = await fetchWithTimeout(item.url, {
+              headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
+            }, timeoutMs);
             if (!res.ok) {
-              if (res.status === 403) {
-                results[item.id] = { error: 'BLOCKED_403', status: 403 };
-              } else if (res.status === 429) {
-                results[item.id] = { error: 'BLOCKED_429', status: 429, retryAfter: res.headers.get('retry-after') };
-              } else {
-                results[item.id] = { error: 'HTTP_' + res.status, status: res.status };
-              }
+              if (res.status === 403 || res.status === 429) results[item.id] = { error: 'BLOCKED_403' };
+              else results[item.id] = { error: 'HTTP_' + res.status };
             } else {
               const html = await res.text();
               results[item.id] = { html };
@@ -807,39 +587,39 @@ class DescriptionEnricher {
         await Promise.all(promises);
       }
       return results;
-    }, { items: safeItems, seq: sequential, timeoutMs: fetchTimeoutMs, headers });
+    }, { items: safeItems, seq: sequential, timeoutMs: fetchTimeoutMs });
   }
 
   parseHtmlDescription(html, adId) {
-    return parseHtmlDescription(html, adId);
+    if (!html) return { description: null, livraison: null, mainPropre: null, note: null, etat: null };
+    const match = html.match(/<script\s+id="__NEXT_DATA__"\s+type="application\/json">\s*([\s\S]*?)\s*<\/script>/i);
+    if (match && match[1]) {
+      try {
+        const nextData = JSON.parse(match[1]);
+        const found = findAdsIterative(nextData);
+        const exact = found.find((c) => String(c.list_id || c.id) === String(adId));
+        const target = exact || found[0];
+        const body = target?.body || target?.description;
+        const descriptionText = (typeof body === 'string') ? body : (body && typeof body.text === 'string' ? body.text : null);
+
+        const transaction = target ? adFields.extractTransaction(target) : null;
+        const seller = target ? adFields.extractSeller(target) : null;
+        const etat = target ? adFields.extractCondition(target) : null;
+
+        return {
+          description: descriptionText ? cleanText(descriptionText) : null,
+          livraison: transaction ? transaction.livraison : null,
+          mainPropre: transaction ? transaction.mainPropre : null,
+          note: seller ? seller.note : null,
+          etat,
+        };
+      } catch { /* Ignorer */ }
+    }
+    return { description: null, livraison: null, mainPropre: null, note: null, etat: null };
   }
 
   async enrichAll(ads, writeOutputs) {
-    // Cibles de l'enrichissement : toute annonce dont un champ DEMANDÉ par le
-    // profil de données peut être amélioré via sa page de détail.
-    //
-    // Politique par profil (validée) :
-    //   - Défaut : les champs du profil viennent tous de la liste de recherche.
-    //     Seule la description peut y manquer → au plus une requête de détail
-    //     par annonce sans description, JAMAIS pour les données vendeur/état.
-    //   - Maximum : toutes les clés → les champs de détail (note vendeur, nombre
-    //     d'avis, URL du profil, état, livraison, main propre) justifient une
-    //     requête de détail dès qu'ils sont null.
-    //   - Personnalisé : asservi aux champs réellement cochés. Les clés d'export
-    //     sont traduites vers les clés du modèle via MODEL_KEY_FOR_EXPORT
-    //     (`vendeurNbAvis` → `nombreAvis`) : aucun champ demandé n'est oublié.
-    // L'exclusion « Données vendeur » (includeSellerData=false) retire les champs
-    // vendeur des champs demandés (cohérent avec filterAdByFields).
-    const requestedFields = computeRequestedFields(this.opts);
-    const detailFieldNeeds = detailFieldsNeeded(requestedFields);
-    const wantsDescription = requestedFields.includes('description');
-    const needsDetail = (a) => {
-      for (const f of detailFieldNeeds) {
-        if (a[f] == null) return true;
-      }
-      return false;
-    };
-    const targets = ads.filter((a) => a.url && ((wantsDescription && !a.description) || needsDetail(a)));
+    const targets = ads.filter((a) => a.url && !a.description);
     const noUrlCount = ads.filter((a) => !a.url).length;
     const alreadyHasDesc = ads.filter((a) => a.description).length;
     if (targets.length === 0) {
@@ -854,70 +634,38 @@ class DescriptionEnricher {
     const { chromium } = require('playwright');
     this.logger.debug(`[DescriptionEnricher] Lancement Chromium (headless=${this.opts.headless})...`);
     const t0Launch = Date.now();
-    // Options durcies partagées (cf. stealthProfile.launchOptionsFor) :
-    // `channel: 'chromium'` (Chromium complet embarqué) + `ignoreDefaultArgs`
-    // retire `--enable-automation` (navigator.webdriver forcé côté moteur) +
-    // args anti-détection. Même empreinte de lancement que la capture HAR.
-    const browser = await chromium.launch(launchOptionsFor(this.opts.headless, null));
+    const browser = await chromium.launch({ headless: this.opts.headless });
     this.logger.debug(`[DescriptionEnricher] Chromium lancé en ${formatMs(Date.now() - t0Launch)}.`);
 
-    // Résolution de session centralisée (sessionPaths.js) : la session globale
-    // (BASE_OUT_DIR/global-session.json) est prioritaire, sinon la session locale
-    // du job (<jobDir>/session-state.json). Le chemin global est transmis par le
-    // main process via --base-out-dir (le pipeline forké n'a pas accès à electron).
-    const jobDir = path.dirname(this.opts.outDir); // outDir = <jobDir>/results
-    const statePath = getJobSessionPathFromResults(this.opts.outDir);
-    const baseOutDir = this.opts.baseOutDir || path.dirname(path.dirname(jobDir));
-    const globalStatePath = getGlobalSessionPath(baseOutDir);
+    const parentDir = path.dirname(this.opts.outDir);
+    const statePath = path.join(parentDir, 'session-state.json');
+    // outDir = JOBS_DIR/job-<timestamp>/results → parentDir = jobDir
+    // La session globale est dans BASE_OUT_DIR/global-session.json, soit 2 niveaux
+    // au-dessus de outDir (parentDir = jobDir, path.dirname(parentDir) = JOBS_DIR,
+    // path.dirname(path.dirname(parentDir)) = BASE_OUT_DIR).
+    const globalStatePath = path.join(path.dirname(path.dirname(parentDir)), 'global-session.json');
 
     const createStealthContext = async () => {
       const contextOptions = {
         userAgent: this._userAgent,
-        locale: this._profile.locale,
-        timezoneId: this._profile.timezoneId,
-        viewport: { ...this._profile.viewport },
+        locale: 'fr-FR',
+        viewport: { width: 1366, height: 850 },
       };
 
-      const sessionToUse = (fs.existsSync(globalStatePath) && !isSessionRestricted(baseOutDir)) ? globalStatePath : (fs.existsSync(statePath) ? statePath : null);
+      const sessionToUse = fs.existsSync(globalStatePath) ? globalStatePath : (fs.existsSync(statePath) ? statePath : null);
       if (sessionToUse) {
         contextOptions.storageState = sessionToUse;
         this.logger.debug(`[DescriptionEnricher] Session utilisée : ${sessionToUse}`);
       } else {
-        if (fs.existsSync(globalStatePath) && isSessionRestricted(baseOutDir)) {
-          this.logger.warn('[DescriptionEnricher] Session globale marquée RESTREINTE — non réutilisée (contexte vierge).');
-        }
-        this.logger.debug(`[DescriptionEnricher] Aucune session exploitable (ni ${path.basename(globalStatePath)}, ni ${path.basename(statePath)}) — contexte vierge.`);
+        this.logger.debug(`[DescriptionEnricher] Aucune session trouvée (ni ${path.basename(globalStatePath)}, ni ${path.basename(statePath)}) — contexte vierge.`);
       }
 
       const ctx = await browser.newContext(contextOptions);
-
-      // Empreinte client cohérente : en-têtes Sec-CH-UA/Accept-Language + script
-      // d'init anti-détection. Appliquée AVANT la création de la page pour que le
-      // script d'init couvre la toute première navigation. Sans cela, le contexte
-      // d'enrichissement se présentait comme un robot (webdriver, plugins vides,
-      // pas de client hints) et se faisait bloquer (403 CloudFront) après
-      // quelques dizaines de pages.
-      await applyStealthToContext(ctx, this._profile);
-
       const p = await ctx.newPage();
-
+      
       await p.route('**/*', (route) => {
         if (['image', 'media', 'font', 'stylesheet'].includes(route.request().resourceType())) {
           return route.abort();
-        }
-        // Défense en profondeur (anti-SSRF) : bloque toute sous-requête vers une
-        // destination structurellement dangereuse (IP privée/locale, schéma
-        // exotique) avant qu'elle ne quitte la machine.
-        const reqUrl = route.request().url();
-        if (!/^(data|blob|about|devtools|chrome|chrome-extension):/.test(reqUrl)) {
-          let checkUrl = reqUrl;
-          if (reqUrl.startsWith('ws://')) checkUrl = 'http://' + reqUrl.slice(5);
-          else if (reqUrl.startsWith('wss://')) checkUrl = 'https://' + reqUrl.slice(6);
-          const dest = isSafeFetchDestination(checkUrl);
-          if (!dest.safe) {
-            this.logger.warn(`[security] Sous-requête bloquée (${dest.reason}) : ${truncate(reqUrl, 100)}`);
-            return route.abort();
-          }
         }
         return route.continue();
       });
@@ -944,33 +692,19 @@ class DescriptionEnricher {
     let notFoundCount = 0;
     let httpErrorCount = 0;
     let blockedCount = 0;
-    let rateLimitedCount = 0;
-    // Délai minimal imposé par le serveur (Retry-After) à respecter avant toute
-    // nouvelle requête. Appliqué comme pause inter-batch, en plus du délai
-    // adaptatif : jamais de reprise avant le délai indiqué par le serveur.
-    let pendingRetryAfterMs = 0;
-    // Concurrence effective : démarre au maximum autorisé (politique du mode
-    // choisi, bornée à MAX_CONCURRENCY = 20) et peut être RÉDUITE temporairement
-    // en cas de blocage. Elle n'est jamais relevée au-dessus du maximum. La
-    // boucle est pilotée par un curseur (`cursor`) plutôt que par `i += concurrency`
-    // : réduire la taille de lot en cours de route ne réindexe donc pas les
-    // annonces déjà traitées.
-    const maxConcurrency = this.opts.concurrency || 10;
-    let effectiveConcurrency = maxConcurrency;
-    let cursor = 0;
+    const concurrency = this.opts.concurrency || 10;
     let batchIndex = 0;
 
-    while (cursor < targets.length) {
-      if (this.circuit.shouldStop() || this.cancelled) {
-        this.logger.debug(`[DescriptionEnricher] Arrêt demandé (circuit=${this.circuit.state}, cancelled=${this.cancelled}) — sortie de la boucle à ${done}/${targets.length}.`);
+    for (let i = 0; i < targets.length; i += concurrency) {
+      if (this.shouldStopAll || this.cancelled) {
+        this.logger.debug(`[DescriptionEnricher] Arrêt demandé (shouldStopAll=${this.shouldStopAll}, cancelled=${this.cancelled}) — sortie de la boucle à ${done}/${targets.length}.`);
         break;
       }
 
-      const batch = targets.slice(cursor, cursor + effectiveConcurrency);
-      cursor += batch.length;
+      const batch = targets.slice(i, i + concurrency);
       const batchItems = batch.map((a) => ({ id: a.id, url: a.url }));
       batchIndex++;
-      this.logger.debug(`[DescriptionEnricher] Batch ${batchIndex} : ${batch.length} annonce(s) (concurrence effective ${effectiveConcurrency}) — IDs [${batchItems.map((b) => b.id).join(', ')}]`);
+      this.logger.debug(`[DescriptionEnricher] Batch ${batchIndex} : ${batch.length} annonce(s) — IDs [${batchItems.map((b) => b.id).join(', ')}]`);
 
       const t0Batch = Date.now();
       const results = await this.fetchBatchInPage(page, batchItems);
@@ -981,106 +715,55 @@ class DescriptionEnricher {
         const res = results[ad.id];
 
         if (res && res.html) {
-          // Page de refus CloudFront servie en HTTP 200 : ce n'est PAS une page de
-          // détail valide. On la classe comme un blocage d'accès (compté + circuit)
-          // au lieu de la traiter comme une description introuvable.
-          const cfBlock = detectCloudFrontBlock(res.html);
-          if (cfBlock.blocked) {
-            blockedCount++;
-            this.journal.recordBlock(ad.url, 403);
-            const cfErr = createError(ErrorCodes.HTTP_ACCESS_REFUSED,
-              `Page de refus ${cfBlock.provider} (marqueur « ${cfBlock.marker} ») sur ${ad.id}`,
-              { adId: ad.id, url: ad.url, provider: cfBlock.provider, marker: cfBlock.marker });
-            this.logger.warn(`🛑 [${done}/${targets.length}] [${cfErr.code}] ${cfErr.message}`);
-            const mustStop = this.circuit.recordBlock(403, ErrorCodes.HTTP_403);
-            if (mustStop) {
-              this.logger.warn('\n🛑 Blocage détecté. Arrêt préventif.');
-              break;
-            }
-            continue;
-          }
-          // Page « Accès temporairement restreint » servie en HTTP 200 : refus
-          // DURABLE (pas un défi). On l'arrête immédiatement (circuit → stopped)
-          // sans la compter comme une description introuvable.
-          const restriction = detectRestrictionPage(res.html);
-          if (restriction.restricted) {
-            blockedCount++;
-            this.journal.recordBlock(ad.url, 403);
-            const restrErr = createError(ErrorCodes.ACCESS_RESTRICTED,
-              `Accès restreint par le site (marqueur « ${restriction.marker} ») sur ${ad.id}`,
-              { adId: ad.id, url: ad.url, marker: restriction.marker });
-            this.logger.warn(`🛑 [${done}/${targets.length}] [${restrErr.code}] ${restrErr.message}`);
-            this.circuit.recordBlock(403, ErrorCodes.ACCESS_RESTRICTED);
-            this.logger.warn('\n🛑 Accès restreint par le site. Arrêt préventif de l\'enrichissement.');
-            break;
-          }
           const parsed = this.parseHtmlDescription(res.html, ad.id);
-          // Enrichissement des champs extraits de la page de détail, sans jamais
-          // écraser une valeur déjà renseignée (voir applyDetailFields).
-          const enriched = applyDetailFields(ad, parsed);
+          // Enrichissement des champs extraits de la page de détail.
+          let enriched = false;
+          if (parsed.livraison != null && ad.livraison == null) { ad.livraison = parsed.livraison; enriched = true; }
+          if (parsed.mainPropre != null && ad.mainPropre == null) { ad.mainPropre = parsed.mainPropre; enriched = true; }
+          // Recalcule deliveryType si livraison ou mainPropre ont été enrichis.
+          if (enriched) { ad.deliveryType = adFields.computeDeliveryType(ad.livraison, ad.mainPropre); }
+          if (parsed.note != null && ad.vendeurNote == null) { ad.vendeurNote = parsed.note; enriched = true; }
+          if (parsed.etat && !ad.etat) { ad.etat = parsed.etat; enriched = true; }
 
           if (parsed.description) {
             const text = String(parsed.description);
             ad.description = text;
             successCount++;
-            this.circuit.recordSuccess();
-            this.journal.recordDetailRequest();
+            this.consecutiveBlocks = 0;
             this.logger.info(`✅ [${done}/${targets.length}] ${(ad.title || '').slice(0, 50)}`);
           } else if (enriched) {
             successCount++;
-            this.circuit.recordSuccess();
-            this.journal.recordDetailRequest();
+            this.consecutiveBlocks = 0;
             this.logger.info(`✅ [${done}/${targets.length}] ${(ad.title || '').slice(0, 50)} (attributs enrichis, description absente)`);
           } else {
             notFoundCount++;
             this.logger.warn(`⚠️ [${done}/${targets.length}] Description non trouvée sur ${ad.id}`);
             this.logger.debug(`[DescriptionEnricher] HTML reçu (${formatBytes(res.html.length)}) mais pas de __NEXT_DATA__ ou pas de body pour l'ID ${ad.id}.`);
           }
-        } else if (res && (res.error === 'BLOCKED_403' || res.error === 'BLOCKED_429')) {
-          const is429 = res.error === 'BLOCKED_429';
-          const httpStatus = is429 ? 429 : 403;
+        } else if (res && res.error === 'BLOCKED_403') {
           blockedCount++;
-          if (is429) {
-            rateLimitedCount++;
-            this.journal.recordBlock(ad.url, 429);
-            // Retry-After : pause inter-batch (max avec le délai adaptatif),
-            // appliquée APRÈS le traitement du lot. On ne relance jamais avant
-            // le délai indiqué par le serveur.
-            const ra = parseRetryAfterMs(res.retryAfter);
-            if (ra != null && ra > pendingRetryAfterMs) {
-              pendingRetryAfterMs = ra;
-              this.logger.warn(`⏳ Retry-After reçu (HTTP 429) : pause de ${Math.round(ra / 1000)}s avant toute nouvelle requête.`);
-            }
-          } else {
-            this.journal.recordBlock(ad.url, 403);
-          }
-          const blockCode = is429 ? ErrorCodes.HTTP_429 : ErrorCodes.HTTP_403;
-          const blockErr = createError(blockCode, `${is429 ? 'Requête limitée (HTTP 429)' : 'Bloqué (HTTP 403)'} sur ${ad.id} — ${truncate(ad.url, 60)}`, { adId: ad.id, url: ad.url, httpStatus });
-          this.logger.warn(`🛑 [${done}/${targets.length}] [${blockErr.code}] ${is429 ? 'Requête limitée (HTTP 429)' : 'Bloqué (HTTP 403)'} sur ${ad.id} — ${truncate(ad.url, 60)}`);
-          const mustStop = this.circuit.recordBlock(httpStatus, blockCode);
-          if (mustStop) {
+          this.consecutiveBlocks++;
+          const blockCode = res.error === 'BLOCKED_403' ? ErrorCodes.HTTP_403 : ErrorCodes.HTTP_429;
+          const blockErr = createError(blockCode, `Bloqué (HTTP 403/429) sur ${ad.id} — ${truncate(ad.url, 60)}`, { adId: ad.id, url: ad.url });
+          this.logger.warn(`🛑 [${done}/${targets.length}] [${blockErr.code}] Bloqué (HTTP 403/429) sur ${ad.id} — ${truncate(ad.url, 60)}`);
+          if (this.consecutiveBlocks >= 3) {
+            this.shouldStopAll = true;
             this.logger.warn('\n🛑 Blocage détecté. Arrêt préventif.');
-            this.logger.debug(`[DescriptionEnricher] Raison arrêt : ${this.circuit.consecutiveBlocks} blocages consécutifs (seuil=${this.circuit.blockThreshold}). ${blockedCount} blocages au total.`);
+            this.logger.debug(`[DescriptionEnricher] Raison arrêt : ${this.consecutiveBlocks} blocages consécutifs (seuil=3). ${blockedCount} blocages au total sur ce batch.`);
             break;
           }
         } else if (res && res.error && res.error.startsWith('HTTP_')) {
           httpErrorCount++;
-          this.circuit.recordError();
-          this.journal.recordError();
           const httpStatus = parseInt(res.error.replace('HTTP_', ''), 10);
           const httpCode = httpStatus === 404 ? ErrorCodes.HTTP_404 : httpStatus >= 500 ? ErrorCodes.HTTP_500 : ErrorCodes.HTTP_UNKNOWN;
           const httpErr = createError(httpCode, `HTTP ${httpStatus} sur ${ad.id}`, { adId: ad.id, httpStatus });
           this.logger.warn(`⚠️ [${done}/${targets.length}] [${httpErr.code}] HTTP ${httpStatus} sur ${ad.id}`);
         } else if (res && res.error) {
           httpErrorCount++;
-          this.circuit.recordError();
-          this.journal.recordError();
           const fetchErr = createError(ErrorCodes.NET_CONNECTION_FAILED, `Erreur fetch sur ${ad.id} : ${res.error}`, { adId: ad.id, error: res.error });
           this.logger.warn(`⚠️ [${done}/${targets.length}] [${fetchErr.code}] Erreur fetch sur ${ad.id} : ${res.error}`);
         } else {
           httpErrorCount++;
-          this.circuit.recordError();
-          this.journal.recordError();
           this.logger.warn(`⚠️ [${done}/${targets.length}] Aucune réponse reçue pour ${ad.id}`);
         }
       }
@@ -1090,43 +773,20 @@ class DescriptionEnricher {
       // qui ajuste dynamiquement le délai (backoff exponentiel si blocage,
       // accélération si succès rapides). Remplace le randomDelay fixe.
       const batchDuration = Date.now() - t0Batch;
-      const batchHas403 = batch.some((ad) => results[ad.id]?.error === 'BLOCKED_403');
-      const batchHas429 = batch.some((ad) => results[ad.id]?.error === 'BLOCKED_429');
-      const batchHadBlock = batchHas403 || batchHas429;
+      const batchHadBlock = batch.some((ad) => results[ad.id]?.error === 'BLOCKED_403');
       const batchHadError = batch.some((ad) => {
         const e = results[ad.id]?.error;
-        return e && e !== 'BLOCKED_403' && e !== 'BLOCKED_429' && !e.startsWith('HTTP_');
+        return e && e !== 'BLOCKED_403' && !e.startsWith('HTTP_');
       });
-      // Réduction ADAPTATIVE de la concurrence : dès qu'un blocage est observé
-      // (403/429), on réduit la taille des lots suivants pour freiner la cadence
-      // sans interrompre le job. La concurrence ne remonte JAMAIS au-dessus du
-      // maximum et le backoff temporel est déjà géré par le rate limiter.
-      if (batchHas429 || batchHas403) {
-        const next = nextConcurrencyAfterBlock(effectiveConcurrency, { is429: batchHas429 });
-        if (next < effectiveConcurrency) {
-          this.logger.warn(`🐢 ${batchHas429 ? 'Limitation de débit (429)' : 'Accès refusé (403)'} : concurrence réduite ${effectiveConcurrency} → ${next} pour la suite.`);
-          effectiveConcurrency = next;
-        }
-      }
-
       if (batchHadBlock) {
-        await this.rateLimiter.waitAfter({ durationMs: batchDuration, blocked: true, status: batchHas429 ? 429 : 403 });
+        await this.rateLimiter.waitAfter({ durationMs: batchDuration, blocked: true, status: 403 });
       } else if (batchHadError) {
         await this.rateLimiter.waitAfter({ durationMs: batchDuration, error: true });
       } else {
         await this.rateLimiter.waitAfter({ durationMs: batchDuration });
       }
 
-      // Respect strict de Retry-After (429) : pause inter-batch AU MOINS égale
-      // au délai demandé par le serveur, en plus du délai adaptatif ci-dessus.
-      // On ne reprend jamais avant l'échéance indiquée par le serveur.
-      if (pendingRetryAfterMs > 0) {
-        this.logger.warn(`⏳ Pause inter-batch imposée par le serveur (Retry-After) : ${Math.round(pendingRetryAfterMs / 1000)}s.`);
-        await sleep(pendingRetryAfterMs);
-        pendingRetryAfterMs = 0;
-      }
-
-      if (done > 0 && done % this.opts.recycleContextEvery === 0 && cursor < targets.length) {
+      if (done > 0 && done % this.opts.recycleContextEvery === 0 && i + concurrency < targets.length) {
         this.logger.info(`🔄 Purge mémoire RAM (${done} items)...`);
         // Sauvegarde préventive AVANT le recyclage : si createStealthContext()
         // échoue pendant le recyclage (contexte Playwright instable après un
@@ -1155,16 +815,7 @@ class DescriptionEnricher {
 
     writeOutputs(ads);
     this.logger.info(`Session terminée : ${successCount}/${targets.length} récupérées.`);
-    const stop = this.circuit.stopInfo();
-    this.logger.debug(`[DescriptionEnricher] Bilan final : ${successCount} réussies | ${notFoundCount} sans description trouvée | ${blockedCount} bloquées (403/429) dont ${rateLimitedCount} limitées (429) | ${httpErrorCount} autres erreurs HTTP/fetch | circuit=${this.circuit.state}${stop ? ` (raison=${stop.reason}, HTTP ${stop.status || '?'})` : ''}.`);
-    // Signal d'arrêt STRUCTURÉ (machine-lisible) : permet au main process de
-    // rapporter un succès partiel SANS heuristique de texte fragile. Format
-    // stable : « [STOP_REASON] code=... status=... reason=... ».
-    if (stop) {
-      const code = stop.code || (stop.status === 429 ? 'HTTP_429' : 'HTTP_403');
-      this.logger.warn(`[STOP_REASON] code=${code} status=${stop.status || ''} reason=${stop.reason} consecutiveBlocks=${stop.consecutiveBlocks}`);
-    }
-    return { circuit: this.circuit.snapshot(), stopInfo: stop };
+    this.logger.debug(`[DescriptionEnricher] Bilan final : ${successCount} réussies | ${notFoundCount} sans description trouvée | ${blockedCount} bloquées (403/429) | ${httpErrorCount} autres erreurs HTTP/fetch | arrêt préventif : ${this.shouldStopAll ? 'OUI' : 'non'}.`);
     } finally {
       process.removeListener('SIGINT', this._onSigint);
       // Garanti la fermeture du navigateur/contexte/page même en cas d'erreur
@@ -1273,7 +924,7 @@ function writeOutputsFactory(outDir, opts) {
   };
 }
 
-module.exports = { detectStructureChanges, normalizeAd, looksLikeAd, parseHtmlDescription, findAdsIterative, mergeKeepingNonNull, applyDetailFields, parseRetryAfterMs, isFetchUrlAllowed, nextConcurrencyAfterBlock, computeRequestedFields, detailFieldsNeeded };
+module.exports = { detectStructureChanges, normalizeAd, looksLikeAd };
 
 async function main() {
   let opts;
@@ -1286,21 +937,18 @@ async function main() {
     throw err;
   }
 
-  // Politique de scraping (config/scraping.js) : source unique de vérité, choisie
-  // par le mode de vitesse transmis par le main process (`--speed`). Par défaut,
-  // mode « moyen » (prudent). Un mode inconnu retombe sur « moyen ». La
-  // concurrence est bornée à MAX_CONCURRENCY (20) et le délai d'enrichissement
-  // est au moins égal à `enrichMinDelayMs` du preset (jamais 50-200 ms).
-  const policy = getScrapingPolicy(opts.speed);
-  opts.concurrency = clampConcurrency(policy.concurrency);
-  opts.minDelayMs = policy.enrichMinDelayMs;
-  opts.maxDelayMs = policy.enrichMaxDelayMs;
-  // Plafond du backoff d'enrichissement après blocage : centralisé et BORNÉ par
-  // clampBlockBackoffMs (plancher = enrichMinDelayMs, plafond = 45 s). Un paramètre
-  // externe absolu, nul, négatif ou minuscule ne peut JAMAIS réduire le délai de
-  // sécurité ; une valeur excessive est ramenée au plafond.
-  opts.blockBackoffMaxMs = clampBlockBackoffMs(opts.blockBackoffMaxMs, policy);
-  opts.speed = policy.mode;
+  // Preset de vitesse : ajuste concurrence et délais selon le choix utilisateur.
+  // La concurrence est le nombre de workers persistants qui traitent les annonces
+  // en parallèle (queue dynamique : dès qu'un worker termine, il prend la suivante).
+  const SPEED_PRESETS = {
+    moyen:          { concurrency: 10, minDelayMs: 500,  maxDelayMs: 1000, mode: 'parallèle' },
+    rapide:         { concurrency: 15, minDelayMs: 200,  maxDelayMs: 600,  mode: 'parallèle' },
+    'ultra-rapide': { concurrency: 25, minDelayMs: 50,   maxDelayMs: 300,  mode: 'parallèle' },
+  };
+  const preset = SPEED_PRESETS[opts.speed] || SPEED_PRESETS.moyen;
+  opts.concurrency = preset.concurrency;
+  opts.minDelayMs = preset.minDelayMs;
+  opts.maxDelayMs = preset.maxDelayMs;
   opts.sequential = false;
 
   const ts = () => new Date().toLocaleTimeString();
@@ -1311,37 +959,8 @@ async function main() {
     error: (msg) => console.log(`\x1b[31m[${ts()}] [ERROR] ${msg}\x1b[0m`),
   };
 
-  // Journal réseau structuré (compteurs objectifs pour report.json) + rapport
-  // de job (durées par phase, compteurs, codes d'erreur, pages réussies/échouées).
-  const journal = new NetworkJournal();
-  const t0Main = Date.now();
-  const report = {
-    schemaVersion: 1,
-    generatedAt: null,
-    harPath: opts.harPath,
-    outDir: opts.outDir,
-    speed: policy.mode,
-    profileId: opts.profileId || 'default',
-    phases: {},
-    counts: {},
-    circuit: null,
-    circuitStop: null,
-    journal: null,
-    performance: null,
-    exitCode: 0,
-  };
-  function writeReport() {
-    report.generatedAt = new Date().toISOString();
-    report.journal = journal.snapshot();
-    try {
-      writeWithChecksum(path.join(opts.outDir, 'report.json'), report, null, 2);
-    } catch (e) {
-      logger.warn(`[main] Écriture report.json échouée : ${e.message}`);
-    }
-  }
-
-  logger.info(`=== Pipeline Leboncoin (Mode: ${policy.label} — concurrence=${opts.concurrency}, délai pages=${policy.minPageDelayMs}-${policy.maxPageDelayMs}ms) ===`);
-  logger.debug(`[main] Options : harPath=${opts.harPath} | outDir=${opts.outDir} | headless=${opts.headless}  noDesc=${opts.noDesc} | limit=${opts.limit ?? '(aucun)'} | fresh=${opts.fresh} | mode=${policy.mode} | concurrency=${opts.concurrency} | minDelay=${opts.minDelayMs} | maxDelay=${opts.maxDelayMs} | profileId=${opts.profileId || 'default'} | profileFields=${opts.profileFields ? `[${opts.profileFields.join(', ')}]` : '(selon profil)'} | includeSellerData=${opts.includeSellerData}`);
+  logger.info(`=== Pipeline Leboncoin (Vitesse: ${opts.speed || 'moyen'} — ${preset.mode}, concurrency=${preset.concurrency}) ===`);
+  logger.debug(`[main] Options : harPath=${opts.harPath} | outDir=${opts.outDir} | headless=${opts.headless}  noDesc=${opts.noDesc} | limit=${opts.limit ?? '(aucun)'} | fresh=${opts.fresh} | speed=${opts.speed || 'moyen'} | concurrency=${opts.concurrency} | minDelay=${opts.minDelayMs} | maxDelay=${opts.maxDelayMs} | profileId=${opts.profileId || 'default'} | profileFields=${opts.profileFields ? `[${opts.profileFields.join(', ')}]` : '(selon profil)'} | includeSellerData=${opts.includeSellerData}`);
 
   const writeOutputs = writeOutputsFactory(opts.outDir, opts);
   const jsonPath = path.join(opts.outDir, 'annonces.json');
@@ -1373,10 +992,6 @@ async function main() {
       // 0 (succès) et 1 (erreur fatale) pour que PipelineRunner ne présente PAS
       // un run vide comme un succès complet.
       process.exitCode = 2;
-      report.exitCode = 2;
-      report.counts = { harEntries: entries.length, jsonResponses: 0, rawAds: 0, normalized: 0, unique: 0 };
-      report.phases = { parseMs: Date.now() - t0Main };
-      writeReport();
       return;
     }
 
@@ -1414,18 +1029,11 @@ async function main() {
       logger.warn(`[main] Récapitulatif diagnostic : ${entries.length} entrées HAR | ${jsonResponses.length} JSON parsés | ${rawAds.length} annonces brutes | ${normalized.length} après normalisation | 0 après déduplication.`);
       logger.warn(`[main] Causes probables : page de recherche non chargée, réponse réseau absente, données reçues mais ne contenant pas d'annonces, ou filtre ayant tout supprimé.`);
       process.exitCode = 2;
-      report.exitCode = 2;
-      report.counts = { harEntries: entries.length, jsonResponses: jsonResponses.length, rawAds: rawAds.length, normalized: normalized.length, unique: 0 };
-      report.phases = { parseMs: Date.now() - t0Main };
-      writeReport();
       return;
     }
 
     writeOutputs(ads);
     logger.info(`Étape HAR -> Annonces terminée : ${ads.length} annonces extraites.`);
-    // Métriques structurées (compteurs cohérents pour le résumé de session) :
-    // annonces brutes → normalisées → uniques après déduplication.
-    logger.info(`[METRICS] ${ads.length} annonces extraites uniques (${normalized.length} normalisées, ${Math.max(0, normalized.length - ads.length)} doublons fusionnés).`);
     const dtLivraison = ads.filter((a) => a.deliveryType === 'livraison').length;
     const dtMainPropre = ads.filter((a) => a.deliveryType === 'main_propre').length;
     const dtLesDeux = ads.filter((a) => a.deliveryType === 'les_deux').length;
@@ -1442,60 +1050,19 @@ async function main() {
 
   if (!opts.noDesc) {
     logger.debug(`[main] Lancement de l'enrichissement des descriptions...`);
-    const t0Enrich = Date.now();
-    // Le journal réseau est partagé avec l'enrichisseur (requêtes de détail).
-    const enricher = new DescriptionEnricher({ ...opts, journal }, logger);
-    const enrichResult = await enricher.enrichAll(ads, writeOutputs);
-    report.phases.enrichMs = Date.now() - t0Enrich;
-    if (enrichResult) {
-      report.circuit = enrichResult.circuit;
-      report.circuitStop = enrichResult.stopInfo;
-      // Code de sortie STRUCTURÉ : 3 = accès refusé (403), 4 = débit limité
-      // (429). Le PipelineRunner les classe déjà (HTTP_ACCESS_REFUSED /
-      // HTTP_RATE_LIMITED) → le main process peut rapporter un succès partiel
-      // honnête sans heuristique de texte.
-      if (enrichResult.stopInfo) {
-        process.exitCode = enrichResult.stopInfo.status === 429 ? 4 : 3;
-      }
-    }
+    const enricher = new DescriptionEnricher(opts, logger);
+    await enricher.enrichAll(ads, writeOutputs);
   } else {
     logger.debug(`[main] Enrichissement des descriptions ignoré (option --no-desc).`);
   }
 
   writeOutputs(ads);
-  report.counts = {
-    ...(report.counts || {}),
-    ads: ads.length,
-    descriptions: ads.filter((a) => a.description).length,
-  };
-  report.exitCode = process.exitCode || 0;
-
-  // Mesures de performance reproductibles (comparaison avant/après) : durée
-  // totale, débit d'annonces/minute, durée moyenne par annonce, pic mémoire.
-  // Ces valeurs sont OBSERVÉES, jamais estimées.
-  const totalMs = Date.now() - t0Main;
-  const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
-  report.performance = {
-    totalMs,
-    adsProcessed: ads.length,
-    adsPerMinute: totalMs > 0 ? Math.round((ads.length * 60000) / totalMs) : null,
-    avgMsPerAd: ads.length > 0 ? Math.round(totalMs / ads.length) : null,
-    peakRssMb: rssMb,
-  };
-
-  writeReport();
   logger.info('\n✅ Opération terminée avec succès.');
   logger.debug(`[main] Bilan final : ${summarizeAds(ads)}`);
 }
 
-// Exécution CLI UNIQUEMENT si le fichier est lancé directement (ou forké).
-// Sans cette garde, un simple `require('leboncoin-pipeline')` (tests, usage en
-// bibliothèque) déclenchait main() → parseArgs sans .har → sortie code 1 et
-// processus « planté » à l'import.
-if (require.main === module) {
-  main().catch((err) => {
-    console.error('Erreur fatale :', err.stack || err.message);
-    // Exit code 1 : le PipelineRunner doit savoir que le pipeline a échoué.
-    process.exitCode = 1;
-  });
-}
+main().catch((err) => {
+  console.error('Erreur fatale :', err.stack || err.message);
+  // Exit code 1 : le PipelineRunner doit savoir que le pipeline a échoué.
+  process.exitCode = 1;
+});
