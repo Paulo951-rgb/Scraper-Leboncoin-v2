@@ -127,13 +127,38 @@ const FIELD_CATEGORIES = [
 ];
 
 // Clés des champs vendeur (pour exclusion optionnelle).
+// On liste à la fois les clés d'export (`vendeurNbAvis`) ET les clés du modèle
+// `normalizeAd` (`nombreAvis`) : en profil Maximum, filterAdByFields opère sur
+// l'objet du modèle (fields=null → parcours de Object.keys(ad)), donc seules les
+// clés du modèle sont présentes. Sans `nombreAvis` ici, ce champ vendeur fuyait
+// malgré « Données vendeur » désactivé.
 const SELLER_FIELD_KEYS = new Set([
   'vendeurNom', 'vendeurType', 'vendeurId', 'vendeurNote', 'vendeurNbAvis',
-  'vendeurUrlProfil', 'vendeurAnciennete'
+  'vendeurUrlProfil', 'vendeurAnciennete', 'nombreAvis', 'vendeurAncienneteJours',
 ]);
+
+// Champs TECHNIQUES essentiels, garantis dans TOUS les profils : les URL de
+// photos sont indispensables à l'explorateur (vignettes + galerie).
+const ESSENTIAL_FIELD_KEYS = ['photosCount', 'photosUrls'];
 
 // Liste complète des clés pour faciliter les UI « Tout sélectionner ».
 const ALL_FIELD_KEYS = DEFAULT_FIELDS.map((f) => f.key);
+
+/**
+ * Garantit que les champs techniques essentiels figurent dans une liste de
+ * champs d'export, quel que soit le profil choisi. Les clés déjà présentes ne
+ * sont pas dupliquées.
+ * @param {string[]|null} fields
+ * @returns {string[]|null} liste enrichie (null reste null = « toutes les clés »)
+ */
+function ensureEssentialFields(fields) {
+  if (!fields || !Array.isArray(fields) || fields.length === 0) return fields;
+  const out = fields.slice();
+  for (const k of ESSENTIAL_FIELD_KEYS) {
+    if (!out.includes(k)) out.push(k);
+  }
+  return out;
+}
 
 // Map rapide key → fieldDef (utilisée par les exporters)
 const FIELDS_BY_KEY = (() => {
@@ -230,12 +255,24 @@ function _resolveDisplayFieldValue(fieldDef, ad) {
  */
 function filterAdByFields(ad, fields, options) {
   if (!ad || typeof ad !== 'object') return ad;
-  if (!fields || !Array.isArray(fields) || fields.length === 0) return ad;
-
   const excludeSeller = options && options.excludeSellerData === true;
-  let selectedKeys = fields;
+
+  // fields null/[] = « toutes les clés » (profil Maximum). On ne peut pas
+  // retourner l'objet tel quel si l'utilisateur a demandé à exclure les données
+  // vendeur : sinon le réglage « Données vendeur » n'aurait AUCUN effet.
+  if (!fields || !Array.isArray(fields) || fields.length === 0) {
+    if (!excludeSeller) return ad;
+    const out = {};
+    for (const k of Object.keys(ad)) {
+      if (!SELLER_FIELD_KEYS.has(k)) out[k] = ad[k];
+    }
+    return out;
+  }
+
+  // Les champs techniques essentiels (URLs des photos) sont TOUJOURS conservés.
+  let selectedKeys = ensureEssentialFields(fields);
   if (excludeSeller) {
-    selectedKeys = fields.filter((k) => !SELLER_FIELD_KEYS.has(k));
+    selectedKeys = selectedKeys.filter((k) => !SELLER_FIELD_KEYS.has(k));
   }
 
   if (selectedKeys.length >= ALL_FIELD_KEYS.length && ALL_FIELD_KEYS.every((k) => selectedKeys.includes(k))) {
@@ -268,7 +305,8 @@ function filterAdByFields(ad, fields, options) {
  * `options` = { excludeSellerData: boolean } pour exclure les champs vendeur.
  */
 function toReadableBlock(ad, index, fields, options) {
-  let selectedKeys = (Array.isArray(fields) && fields.length > 0) ? fields : ALL_FIELD_KEYS;
+  if (!ad || typeof ad !== 'object') ad = {};
+  let selectedKeys = (Array.isArray(fields) && fields.length > 0) ? ensureEssentialFields(fields) : ALL_FIELD_KEYS;
   if (options && options.excludeSellerData) {
     selectedKeys = selectedKeys.filter((k) => !SELLER_FIELD_KEYS.has(k));
   }
@@ -298,6 +336,8 @@ module.exports = {
   FIELD_CATEGORIES,
   FIELDS_BY_KEY,
   SELLER_FIELD_KEYS,
+  ESSENTIAL_FIELD_KEYS,
+  ensureEssentialFields,
   filterAdByFields,
   toReadableBlock,
 };

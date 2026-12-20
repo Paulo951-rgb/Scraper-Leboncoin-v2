@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Suite de tests de non-régression — Leboncoin Scraper Pro
+ * Suite de tests de non-régression — Vendra
  * Couvre : diagnostics.js, pipeline, modules principaux, exportFields, sécurité.
  * Exécuter : node test/regression.test.js
  */
@@ -380,7 +380,7 @@ console.log('\n[3f] Préservation des résultats partiels');
 // --- 4. Corrections renderer + main ---
 console.log('\n[4] Corrections renderer + main');
 const rendererDir = path.join(__dirname, '..', 'src/renderer');
-const rendererFiles = ['appState.js', 'utils.js', 'logsModule.js', 'scraperModule.js', 'explorerModule.js', 'statsModule.js', 'historyModule.js', 'app.js'];
+const rendererFiles = ['appState.js', 'utils.js', 'logsModule.js', 'scraperModule.js', 'explorerModule.js', 'statsModule.js', 'historyModule.js', 'mapModule.js', 'priceEvolutionModule.js', 'app.js'];
 const appCode = rendererFiles.map((f) => fs.readFileSync(path.join(rendererDir, f), 'utf8')).join('\n');
 const preloadCode = fs.readFileSync(path.join(__dirname, '..', 'src/main/preload.js'), 'utf8');
 const ipcCode = fs.readFileSync(path.join(__dirname, '..', 'src/main/core/ipcHandlers.js'), 'utf8');
@@ -1026,6 +1026,14 @@ const { buildAdHistory } = require(path.join(base, 'services/jobs/jobHistory'));
   const ad2 = history.find((h) => h.id === '2');
   assert(ad2 && ad2.prix === null, 'buildAdHistory: prix stable → null (pas de changement)');
   assert(ad2 && ad2.likes === null, 'buildAdHistory: pas de likes → null');
+
+  // Prix textuels français de sessions historiques : parseFloat seul tronquait.
+  const stringPrices = buildAdHistory([
+    { id: 'job-2026-09-01T10-00', date: '01/09/2026 à 10:00', ads: [{ id: 's', prix: '1 250 €' }] },
+    { id: 'job-2026-09-15T10-00', date: '15/09/2026 à 10:00', ads: [{ id: 's', prix: '1.299,99 €' }] },
+  ]);
+  assert(stringPrices[0] && stringPrices[0].prix.initial === 1250, 'buildAdHistory: prix historique « 1 250 € » normalisé');
+  assert(stringPrices[0] && stringPrices[0].prix.actuel === 1299.99, 'buildAdHistory: prix historique « 1.299,99 € » normalisé');
 }
 assert(/getAdHistory/.test(fs.readFileSync(path.join(base, 'core/ipcHandlers.js'), 'utf8')), 'ipcHandlers: handler job:getAdHistory enregistré');
 assert(/job:getAdHistory/.test(fs.readFileSync(path.join(base, 'preload.js'), 'utf8')), 'preload: getAdHistory exposé au renderer');
@@ -1251,12 +1259,14 @@ console.log('\n[10b] dataProfiles (3 profils)');
   assert(ALL_FIELD_KEYS.every((k) => maxFields.includes(k)),
     'getProfileFields(maximum): contient toutes les clés');
 
-  // getProfileFields : profil custom avec champs valides
+  // getProfileFields : profil custom avec champs valides. Les champs techniques
+  // essentiels (photos) sont TOUJOURS garantis (l'explorateur en a besoin).
   const customFields = dp.getProfileFields('custom', ['id', 'title', 'prix']);
-  assert(Array.isArray(customFields) && customFields.length === 3,
-    'getProfileFields(custom, [3 champs]): renvoie 3 champs');
-  assert(customFields.includes('id') && customFields.includes('title') && customFields.includes('prix'),
-    'getProfileFields(custom): champs personnalisés conservés');
+  assert(Array.isArray(customFields) && customFields.includes('id')
+    && customFields.includes('title') && customFields.includes('prix'),
+    'getProfileFields(custom, [3 champs]): champs demandés conservés');
+  assert(customFields.includes('photosUrls') && customFields.includes('photosCount'),
+    'getProfileFields(custom): champs photos essentiels garantis (explorateur)');
 
   // getProfileFields : profil custom sans champs → fallback sur DEFAULT
   const customEmpty = dp.getProfileFields('custom', []);
@@ -1267,7 +1277,7 @@ console.log('\n[10b] dataProfiles (3 profils)');
 
   // getProfileFields : profil custom avec champs invalides → filtrés
   const customInvalid = dp.getProfileFields('custom', ['id', 'fakeField', 'title']);
-  assert(customInvalid.length === 2 && customInvalid.includes('id') && customInvalid.includes('title'),
+  assert(customInvalid.includes('id') && customInvalid.includes('title') && !customInvalid.includes('fakeField'),
     'getProfileFields(custom): champs invalides filtrés (seuls les valides sont conservés)');
 
   // getProfileFields : profil inconnu → fallback sur DEFAULT
@@ -1583,7 +1593,17 @@ assert(filterAdByFields(rtAd, []) === rtAd, 'filterAdByFields: [] → objet orig
 // filterAdByFields : excludeSellerData
 const filteredNoSeller = filterAdByFields(rtAd, ALL_FIELD_KEYS, { excludeSellerData: true });
 assert(!('vendeurNom' in filteredNoSeller), 'filterAdByFields: excludeSellerData supprime vendeurNom');
+assert(!('nombreAvis' in filteredNoSeller), 'filterAdByFields: excludeSellerData supprime nombreAvis (clé modèle)');
+assert(!('vendeurAncienneteJours' in filteredNoSeller), 'filterAdByFields: excludeSellerData supprime vendeurAncienneteJours (clé modèle)');
 assert(filteredNoSeller.id === '12345', 'filterAdByFields: excludeSellerData garde id');
+
+// Profil Maximum (fields=null) : l'exclusion vendeur doit aussi s'appliquer au modèle brut.
+const maxNoSeller = filterAdByFields(rtAd, null, { excludeSellerData: true });
+assert(maxNoSeller !== rtAd, 'filterAdByFields: Maximum + excludeSellerData renvoie une copie filtrée');
+assert(!('vendeurNom' in maxNoSeller), 'filterAdByFields: Maximum exclut vendeurNom');
+assert(!('nombreAvis' in maxNoSeller), 'filterAdByFields: Maximum exclut nombreAvis');
+assert(!('vendeurAncienneteJours' in maxNoSeller), 'filterAdByFields: Maximum exclut vendeurAncienneteJours');
+assert(maxNoSeller.id === '12345', 'filterAdByFields: Maximum exclut vendeur mais garde id');
 
 // toReadableBlock : génère un bloc TXT lisible
 const block = toReadableBlock(rtAd, 0);
@@ -1910,7 +1930,8 @@ console.log('\n[18d] Export field-key compatibility (non-régression)');
   assert(json.ville === 'Lyon', 'export JSON: ville présent depuis city (modèle réel)');
   assert(json.codePostal === '69001', 'export JSON: codePostal présent depuis zipcode (modèle réel)');
   assert(json.dateScraping === '2026-01-02T10:00:00.000Z', 'export JSON: date ISO brute préservée (non formatée)');
-  assert(Array.isArray(json.photosUrls) === false, 'export JSON: photosUrls formaté/brut selon get (pas de crash)');
+  assert(Array.isArray(json.photosUrls) && json.photosUrls.length === 2,
+    'export JSON: photosUrls conservées en tableau dans le profil Défaut (explorateur)');
 
   const maxJson = filterAdByFields(modelAd, getProfileFields('maximum'));
   // Profil Maximum = dump brut du modèle (clés city/zipcode/nombreAvis/
@@ -2160,14 +2181,15 @@ console.log('\n[26] Contrat IPC preload ↔ main');
   console.log('\n[26] OK');
 })();
 
+
 // ═══════════════════════════════════════════════════════════════════════════
-// [27] CARTE (statsModule) — logique pure de sélection et validation coords
+// [27] CARTE (mapModule) — logique pure de sélection et validation coords
 // ═══════════════════════════════════════════════════════════════════════════
-console.log('\n[27] Carte statsModule (logique pure)');
+console.log('\n[27] Carte mapModule (logique pure)');
 (() => {
   const vm = require('vm');
   const repoRoot = path.join(__dirname, '..');
-  const code = fs.readFileSync(path.join(repoRoot, 'src/renderer/statsModule.js'), 'utf8');
+  const code = fs.readFileSync(path.join(repoRoot, 'src/renderer/mapModule.js'), 'utf8');
 
   const fakeEl = {
     textContent: '', innerHTML: '', value: 'ALL', checked: true, style: {},
@@ -2178,23 +2200,27 @@ console.log('\n[27] Carte statsModule (logique pure)');
   const sandbox = {
     window: windowObj,
     document: { getElementById: () => fakeEl, querySelectorAll: () => [] },
-    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {}, length: 0, key: () => null },
     escapeHtml: (s) => String(s == null ? '' : s),
     escapePath: (s) => String(s == null ? '' : s),
+    cityOf: (a) => (a && (a.city || a.ville)) || '',
+    zipOf: (a) => (a && (a.zipcode || a.codePostal)) || '',
+    locationLabel: (a) => (a && (a.city || a.ville)) || 'Inconnue',
     console: { log() {}, warn() {}, error() {} },
     setTimeout, clearTimeout, fetch: async () => { throw new Error('no net'); },
     AbortController,
     // Globals fournis par app.js/appState.js en exécution réelle.
-    statsSessionSelect: fakeEl,
+    mapSessionSelect: fakeEl,
     populateSessionDropdown: () => {},
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(code, sandbox);
 
-  const { computeMapPoints, isValidLatLng, _deliveryTypeOf } = windowObj;
+  const { computeMapPoints, isValidLatLng, _deliveryTypeOf, clusterMarkers } = windowObj;
   assert(typeof computeMapPoints === 'function', 'carte: computeMapPoints exposé');
   assert(typeof isValidLatLng === 'function', 'carte: isValidLatLng exposé');
+  assert(typeof clusterMarkers === 'function', 'carte: clusterMarkers exposé');
 
   // Déduplication par id (une annonce présente dans 2 sessions n'apparaît qu'une fois)
   const ads = [
@@ -2238,12 +2264,29 @@ console.log('\n[27] Carte statsModule (logique pure)');
   assert(isValidLatLng([48.85, 181]) === false, 'carte: longitude hors bornes rejetée');
   assert(isValidLatLng(['48.85', '2.35']) === false, 'carte: chaînes numériques rejetées');
 
+  // Regroupement (clusterMarkers) : logique pure de grille, testable sans Leaflet.
+  assert(clusterMarkers([], 0.25).length === 0, 'carte: cluster sur liste vide → 0 groupe');
+  const one = clusterMarkers([{ lat: 45.7, lng: 4.8, ads: [{ id: 'x' }] }], 0.25);
+  assert(one.length === 1 && one[0].ads.length === 1, 'carte: 1 point → 1 groupe');
+  const twoFar = clusterMarkers([
+    { lat: 45.7, lng: 4.8, ads: [{ id: 'a' }] },
+    { lat: 48.8, lng: 2.3, ads: [{ id: 'b' }] },
+  ], 0.25);
+  assert(twoFar.length === 2, 'carte: 2 points éloignés → 2 groupes');
+  const twoNear = clusterMarkers([
+    { lat: 45.70, lng: 4.80, ads: [{ id: 'a' }] },
+    { lat: 45.71, lng: 4.81, ads: [{ id: 'b' }] },
+  ], 0.25);
+  assert(twoNear.length === 1 && twoNear[0].ads.length === 2, 'carte: 2 points proches → 1 groupe');
+  assert(clusterMarkers([{ lat: 45.7, lng: 4.8, ads: [] }], 0).length === 1, 'carte: cellSize 0 → pas de regroupement');
+
   // Le module ne doit pas écrire dans le conteneur Leaflet (détruirait la carte) :
   // l'état passe par mapStatus, et les marqueurs par un L.layerGroup.
   assert(!/mapEl\.innerHTML/.test(code), 'carte: ne détruit pas le conteneur #leafletMap (pas d\'innerHTML dessus)');
   assert(/mapMarkerLayer\.clearLayers\(\)/.test(code), 'carte: calque de marqueurs vidé à chaque rendu (anti-doublons)');
   assert(/L\.layerGroup\(\)/.test(code), 'carte: marqueurs dans un L.layerGroup');
   assert(/getElementById\('mapStatus'\)/.test(code), 'carte: messages d\'état via #mapStatus');
+  assert(/GEO_CACHE_MAX/.test(code) && /trimGeoCache/.test(code), 'carte: cache géocodage borné (pas de croissance illimitée)');
 
   // Fiabilité hors ligne : Leaflet/Chart.js sont embarqués localement, plus de
   // CDN public au chargement de l'interface (l'UI ne dépend plus d'un
@@ -2253,7 +2296,7 @@ console.log('\n[27] Carte statsModule (logique pure)');
   assert(/href="vendor\/leaflet\.css"/.test(html), 'carte: CSS Leaflet servi localement (vendor/leaflet.css)');
   assert(/src="vendor\/chart\.umd\.min\.js"/.test(html), 'graphiques: Chart.js servi localement (vendor/chart.umd.min.js)');
   assert(!/cdn\.jsdelivr\.net|unpkg\.com/.test(html), 'CSP/HTML: plus aucune référence CDN au chargement');
-  assert(/script-src 'self' 'unsafe-inline';/.test(html) && !/script-src [^;]*https:/.test(html), 'CSP: script-src limité à self (pas de CDN)');
+  assert(/script-src 'self';/.test(html) && !/script-src [^;]*unsafe-inline/.test(html) && !/script-src [^;]*https:/.test(html), 'CSP: script-src limité à self, sans unsafe-inline (Thème 6)');
   for (const f of ['vendor/leaflet.js', 'vendor/leaflet.css', 'vendor/chart.umd.min.js',
                    'vendor/images/marker-icon.png', 'vendor/images/marker-shadow.png']) {
     assert(fs.existsSync(path.join(repoRoot, 'src/renderer', f)), `carte: ressource locale présente → ${f}`);
@@ -2325,6 +2368,294 @@ console.log('\n[28] Distribution Windows (packaging)');
 
   console.log('\n[28] OK');
 })();
+
+// ═══════════════════════════════════════════════════════════════════════════
+// [29] VENDRA — intégration (thèmes, navigation, modales, logs, historique prix)
+// ═══════════════════════════════════════════════════════════════════════════
+console.log('\n[29] Vendra — intégration des fonctionnalités migrées');
+(() => {
+  const repoRoot = path.join(__dirname, '..');
+  const html = fs.readFileSync(path.join(repoRoot, 'src/renderer/index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(repoRoot, 'src/renderer/styles.css'), 'utf8');
+  const utilsSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/utils.js'), 'utf8');
+  const explorerSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/explorerModule.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/app.js'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.join(repoRoot, 'src/main/preload.js'), 'utf8');
+  const ipcSrc = fs.readFileSync(path.join(repoRoot, 'src/main/core/ipcHandlers.js'), 'utf8');
+  const peSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/priceEvolutionModule.js'), 'utf8');
+  const engineSrc = fs.readFileSync(path.join(repoRoot, 'src/main/services/history/priceHistoryEngine.js'), 'utf8');
+
+  // Rebranding
+  assert(/<title>Vendra<\/title>/.test(html), 'vendra: titre de la fenêtre');
+  assert(/brand-name[^>]*>Vendra|Vendra/.test(html), 'vendra: marque dans la sidebar');
+
+  // Trois thèmes + composants communs
+  for (const t of ['Sombre', 'Clair', 'Graphite']) {
+    assert(html.includes(t), `vendra: thème "${t}" proposé dans les paramètres`);
+  }
+  assert(/body\.theme-graphite\s*\{/.test(css), 'vendra: variables du thème Graphite');
+  assert(/function applyTheme\b/.test(utilsSrc) && /classList\.remove\(\.\.\.THEME_CLASSES\)/.test(utilsSrc),
+    'vendra: applyTheme préserve les classes hors thème');
+  assert(!/document\.body\.className\s*=/.test(
+    fs.readFileSync(path.join(repoRoot, 'src/renderer/scraperModule.js'), 'utf8')),
+    'vendra: aucun écrasement de body.className au changement de thème');
+  assert(/\.toast-container\s*\{/.test(css) && /id="toastContainer"/.test(html), 'vendra: conteneur de toasts');
+  assert(/\.scrape-error-banner\s*\{/.test(css) && /id="scrapeErrorBanner"/.test(html), 'vendra: bandeau d\'erreurs');
+  assert(/function askConfirm\b/.test(utilsSrc) && /id="askModal"/.test(html),
+    'vendra: modale de confirmation (askConfirm + askModal)');
+  assert(/id="presetModal"/.test(html) && /presetModal/.test(
+    fs.readFileSync(path.join(repoRoot, 'src/renderer/scraperModule.js'), 'utf8')),
+    'vendra: modale des presets (presetModal)');
+  assert(/function installDelegatedActions\b/.test(utilsSrc), 'vendra: actions déléguées (utils)');
+  assert(/function showToast\b/.test(utilsSrc), 'vendra: showToast présent (utils)');
+
+  // Statuts de session : métadonnées écrites après le pipeline (sans le modifier).
+  const ipcStatusSrc = fs.readFileSync(path.join(repoRoot, 'src/main/core/ipcHandlers.js'), 'utf8');
+  assert(/report\.json/.test(ipcStatusSrc) && /exitCode:\s*pipelineExit/.test(ipcStatusSrc),
+    'vendra: métadonnées de session (report.json) écrites après le pipeline');
+  const jhStatusSrc = fs.readFileSync(path.join(repoRoot, 'src/main/services/jobs/jobHistory.js'), 'utf8');
+  assert(/partial:\s*report\?\.partial\s*===\s*true/.test(jhStatusSrc), 'vendra: statut partiel exposé par l\'historique');
+  assert(/cancelled:\s*report\?\.cancelled\s*===\s*true/.test(jhStatusSrc), 'vendra: annulation exposée par l\'historique');
+  const hmStatusSrc = fs.readFileSync(path.join(repoRoot, 'src/renderer/historyModule.js'), 'utf8');
+  assert(/j\.partial\s*\|\|/.test(hmStatusSrc), 'vendra: badge « Partiel » basé sur les données réelles');
+  assert(/j\.cancelled/.test(hmStatusSrc), 'vendra: badge « Annulé » basé sur les données réelles');
+  assert(/writeJobReport\(resultsDir/.test(ipcStatusSrc) && /cancelled:\s*true/.test(ipcStatusSrc),
+    'vendra: rapport de session écrit aussi en cas d\'annulation/erreur');
+  assert(/--warning-text:/.test(css) && /\.pe-conf-low\s*\{\s*color:\s*var\(--warning-text\)/.test(css),
+    'vendra: couleur d\'avertissement lisible dans les trois thèmes');
+  assert(/\.session-badge\s*\{/.test(css) && /\.badge-error\s*\{/.test(css) && /\.badge-warn\s*\{/.test(css),
+    'vendra: styles des badges de statut (thème-aware)');
+  assert(/\.history-actions\s*\{/.test(css), 'vendra: mise en page des actions d\'historique');
+
+  // Nouvelles pages et navigation
+  assert(/data-tab="tab-map"/.test(html) && /id="tab-map"/.test(html), 'vendra: page Carte + navigation');
+  assert(/data-tab="tab-price-evolution"/.test(html) && /id="tab-price-evolution"/.test(html),
+    'vendra: page Évolution des prix + navigation');
+  assert(/loadMapPage\(\)/.test(appSrc), 'vendra: routage vers la page Carte');
+  assert(/loadPriceEvolutionPage\(\)/.test(appSrc), 'vendra: routage vers Évolution des prix');
+  assert(/function peDays\b/.test(peSrc) && /days:\s*peDays\(\)/.test(peSrc),
+    'vendra: filtre de période transmis à la liste et à la fiche produit');
+  assert(/_filterByWindow/.test(engineSrc), 'vendra: fenêtre temporelle appliquée aux statistiques produit');
+
+  // Explorateur : pagination + galerie
+  assert(/EXPLORER_PAGE_SIZE/.test(explorerSrc) && /id="explorerPagination"/.test(html),
+    'vendra: pagination de l\'explorateur');
+  assert(/adDetailGallery|gallery/.test(explorerSrc), 'vendra: galerie d\'images dans la fiche');
+  assert(/id="modalAdHistory"/.test(html) && /renderAdHistory/.test(explorerSrc),
+    'vendra: historique inter-sessions affiché dans la fiche annonce');
+
+  // Export des logs
+  assert(/id="exportLogsBtn"/.test(html), 'vendra: bouton d\'export des logs');
+  assert(/exportLogs/.test(preloadSrc) && /logs:export/.test(ipcSrc), 'vendra: canal IPC d\'export des logs');
+
+  // Historique / sessions
+  assert(/openSessionFolder/.test(preloadSrc) && /job:openSessionFolder/.test(ipcSrc),
+    'vendra: ouverture du dossier de session');
+  assert(/historyListProducts/.test(preloadSrc) && /history:listProducts/.test(ipcSrc),
+    'vendra: canal IPC de liste des produits');
+
+  // ── Historique des prix : parcours complet sur une base temporaire ──
+  const os = require('os');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vendra-ph-'));
+  const dbPath = path.join(tmpDir, 'price-history.json');
+  const { PriceHistoryService } = require('../src/main/services/history/priceHistoryService');
+  const { extractFeatures } = require('../src/main/services/history/featureExtractor');
+  const svc = new PriceHistoryService({ dbPath });
+  const cpuFeatures = extractFeatures({ title: 'AMD Ryzen 5 9600X', description: 'processeur AM5' });
+  assert(cpuFeatures.primaryReference === '9600X'
+    && !cpuFeatures.contradictions.some((c) => c.type === 'reference_title_description'),
+    'historique: un socket (AM5) n\'est pas une référence de modèle');
+  const gpuConflict = extractFeatures({ title: 'NVIDIA RTX 3060', description: 'carte graphique RTX 3060 Ti' });
+  assert(gpuConflict.contradictions.some((c) => c.type === 'reference_title_description'),
+    'historique: une variante de modèle (3060 vs 3060 Ti) reste une contradiction');
+  const mk = (id, prix, job, desc) => ({
+    id, title: 'Vélo Decathlon Riverside 500', prix, etat: 'bon état',
+    description: desc || 'VTT Riverside 500 taille L', city: 'Lyon', zipcode: '69001',
+    deliveryType: 'main_propre', dateScraping: job, vendeurNom: 'Jean', vendeurType: 'particulier',
+  });
+  const s1 = 'job-2026-01-01T10-00-00-000Z';
+  const s2 = 'job-2026-02-01T10-00-00-000Z';
+  const r1 = svc.ingest([mk('v1', 220, s1), mk('v2', 210, s1)], { sourceJob: s1, observedAt: '2026-01-01T10:00:00.000Z' });
+  const r2 = svc.ingest([mk('v3', 200, s2)], { sourceJob: s2, observedAt: '2026-02-01T10:00:00.000Z' });
+  assert(r1.ok && r1.summary.processed === 2, 'historique: ingestion session 1');
+  assert(r2.ok && r2.summary.processed === 1, 'historique: ingestion session 2');
+  assert(r1.summary.linked >= 1, 'historique: au moins une annonce rapprochée');
+
+  const stats = svc.stats();
+  assert(stats.ok && stats.counts.ads === 3, 'historique: 3 annonces enregistrées');
+  const prods = svc.listProducts({ limit: 10 });
+  const bike = prods.ok && prods.products.find((p) => p.family === 'bike');
+  assert(!!bike && bike.distinctAds >= 2, 'historique: produit identifié sur 2 sessions');
+  assert(bike && typeof bike.median === 'number', 'historique: médiane calculée');
+
+  const detail = svc.getProductDetail(bike.id, { limit: 10 });
+  assert(detail.ok && detail.includedAds.length >= 2, 'historique: fiche produit (annonces incluses)');
+  const series = svc.getProductSeries(bike.id, { granularity: 'day' });
+  assert(series.ok && series.series && series.series.points.length >= 1, 'historique: série temporelle des prix');
+  assert(svc.recompute(bike.id).ok, 'historique: recalcul des statistiques');
+  const allTime = svc.listProducts({ limit: 10, days: 0 });
+  const bikeAll = allTime.products.find((p) => p.family === 'bike');
+  assert(bikeAll && Number.isFinite(bikeAll.median), 'historique: période « tout » conserve les prix');
+  const recent = svc.listProducts({ limit: 10, days: 1 });
+  const bikeRecent = recent.products.find((p) => p.family === 'bike');
+  assert(bikeRecent && bikeRecent.median == null, 'historique: période courte exclut les observations anciennes');
+  assert(Array.isArray(svc.listPending({ limit: 10 }).pending), 'historique: rapprochements à vérifier');
+
+  svc.close();
+  const svc2 = new PriceHistoryService({ dbPath });
+  assert(svc2.stats().counts.ads === 3, 'historique: persistance après réouverture');
+  svc2.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+
+  console.log('\n[29] OK');
+})();
+
+// --- 30. Migration du dossier de données Documents/Leboncoin Scraper Pro → Vendra ---
+console.log('\n[30] Migration des données utilisateur (rebranding Vendra)');
+(function () {
+  const { execFileSync } = require('child_process');
+  const childScript = `
+    const Module = require('module');
+    const path = require('path');
+    const fs = require('fs');
+    const os = require('os');
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'vendra-migrate-'));
+    const docs = path.join(base, 'Documents');
+    fs.mkdirSync(docs);
+    const legacy = path.join(docs, 'Leboncoin Scraper Pro');
+    fs.mkdirSync(legacy);
+    fs.writeFileSync(path.join(legacy, 'jobs.json'), 'preserved');
+    const stub = { app: { isPackaged: true, getPath: (name) => name === 'documents' ? docs : path.join(base, name) } };
+    const orig = Module._load;
+    Module._load = function (request) { if (request === 'electron') return stub; return orig.apply(this, arguments); };
+    const constantsPath = path.resolve(process.cwd(), 'src/main/config/constants.js');
+    const first = require(constantsPath);
+    const migrated = fs.existsSync(path.join(docs, 'Vendra'));
+    const legacyGone = !fs.existsSync(legacy);
+    const content = fs.readFileSync(path.join(docs, 'Vendra', 'jobs.json'), 'utf8');
+    fs.mkdirSync(legacy);
+    fs.writeFileSync(path.join(legacy, 'keep.txt'), 'legacy');
+    delete require.cache[require.resolve(constantsPath)];
+    const second = require(constantsPath);
+    console.log(JSON.stringify({
+      dir: first.BASE_OUT_DIR, appName: first.APP_NAME, themes: first.THEMES,
+      migrated, legacyGone, content, secondDir: second.BASE_OUT_DIR,
+      legacyKept: fs.existsSync(path.join(legacy, 'keep.txt')),
+    }));
+    fs.rmSync(base, { recursive: true, force: true });
+  `;
+  let result;
+  try {
+    const out = execFileSync(process.execPath, ['-e', childScript], {
+      cwd: path.resolve(__dirname, '..'), encoding: 'utf8',
+    });
+    result = JSON.parse(out.trim().split('\n').pop());
+  } catch (err) {
+    result = { error: err.message };
+  }
+  assert(result.appName === 'Vendra', 'migration: APP_NAME = Vendra');
+  assert(Array.isArray(result.themes) && result.themes.join(',') === 'theme-dark,theme-light,theme-graphite',
+    'migration: trois thèmes Vendra exposés');
+  assert(result.migrated && result.legacyGone && result.content === 'preserved',
+    'migration: Documents/Leboncoin Scraper Pro renommé en Vendra sans perte');
+  assert(result.dir && /Vendra$/.test(result.dir) && result.secondDir === result.dir,
+    'migration: BASE_OUT_DIR pointe vers Documents/Vendra');
+  assert(result.legacyKept, 'migration: un ancien dossier recréé n\'est pas supprimé quand Vendra existe');
+})();
+console.log('\n[30] OK');
+
+// --- 31. Repli JSON de la base historique (Electron 28 / Node 18 sans node:sqlite) ---
+console.log('\n[31] Base historique — repli JSON sans node:sqlite');
+(function () {
+  const { execFileSync } = require('child_process');
+  const childScript = `
+    const Module = require('module');
+    const path = require('path');
+    const fs = require('fs');
+    const os = require('os');
+    const orig = Module._load;
+    Module._load = function (request) {
+      if (request === 'node:sqlite') throw new Error('node:sqlite désactivé pour le test');
+      return orig.apply(this, arguments);
+    };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vendra-json-'));
+    fs.writeFileSync(path.join(tmp, 'price-history.json'), '{ceci nest pas du JSON', 'utf8');
+    const { PriceHistoryService } = require(path.resolve(process.cwd(), 'src/main/services/history/priceHistoryService.js'));
+    const svc = new PriceHistoryService({ dbPath: path.join(tmp, 'price-history.sqlite') });
+    const db = svc.open();
+    const mk = (id, prix, job) => ({
+      id, title: 'Vélo Decathlon Riverside 500', prix, etat: 'bon état',
+      description: 'VTT Riverside 500 taille L', city: 'Lyon', zipcode: '69001',
+      deliveryType: 'main_propre', dateScraping: job, vendeurNom: 'Jean', vendeurType: 'particulier',
+    });
+    const job = 'job-2026-01-01T10-00-00-000Z';
+    const ing = svc.ingest([mk('j1', 220, job), mk('j2', 210, job)], { sourceJob: job, observedAt: '2026-01-01T10:00:00.000Z' });
+    const stats = svc.stats();
+    const products = svc.listProducts({ limit: 10 });
+    const detail = svc.getProductDetail(products.products[0].id);
+    const pending = svc.listPending({ limit: 10 });
+    const persisted = fs.existsSync(path.join(tmp, 'price-history.json'));
+    const corruptBackup = fs.readdirSync(tmp).some((f) => f.includes('.corrupt-'));
+    console.log(JSON.stringify({
+      backend: db && db.constructor ? db.constructor.name : null,
+      ingOk: ing.ok, processed: ing.summary && ing.summary.processed,
+      ads: stats.counts && stats.counts.ads,
+      products: products.products && products.products.length,
+      median: products.products && products.products[0] && products.products[0].median,
+      detailOk: !!(detail && detail.ok && detail.includedAds && detail.includedAds.length === 2),
+      seriesPoints: detail && detail.stats && detail.stats.series && detail.stats.series.points.length,
+      pendingOk: !!(pending && pending.ok),
+      persisted, corruptBackup,
+    }));
+    svc.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  `;
+  let result;
+  try {
+    const out = execFileSync(process.execPath, ['-e', childScript], {
+      cwd: path.resolve(__dirname, '..'), encoding: 'utf8',
+    });
+    result = JSON.parse(out.trim().split('\n').pop());
+  } catch (err) {
+    result = { error: err.message };
+  }
+  assert(result.backend === 'PriceHistoryDbJson', 'repli JSON: backend PriceHistoryDbJson sélectionné');
+  assert(result.ingOk && result.processed === 2, 'repli JSON: ingestion de 2 annonces');
+  assert(result.ads === 2 && result.products === 1, 'repli JSON: annonces et produit persistés');
+  assert(result.median === 215, 'repli JSON: médiane calculée (215)');
+  assert(result.detailOk && result.seriesPoints === 1, 'repli JSON: fiche produit et série disponibles');
+  assert(result.pendingOk, 'repli JSON: file de rapprochements interrogeable');
+  assert(result.persisted, 'repli JSON: fichier price-history.json écrit');
+  assert(result.corruptBackup, 'repli JSON: fichier illisible conservé avant réinitialisation');
+})();
+console.log('\n[31] OK');
+
+// --- 32. Import des sessions existantes dans l'historique des prix ---
+console.log('\n[32] Historique — amorçage depuis les sessions existantes');
+(function () {
+  const os = require('os');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vendra-bootstrap-'));
+  const { PriceHistoryService, jobIsoFromId } = require('../src/main/services/history/priceHistoryService');
+  const svc = new PriceHistoryService({ dbPath: path.join(tmpDir, 'price-history.sqlite') });
+  const jobId = 'job-2026-03-15T08-30-00-000Z';
+  assert(jobIsoFromId(jobId) === '2026-03-15T08:30:00.000Z', 'historique: date réelle extraite de l\'ID de session');
+  assert(jobIsoFromId('session-importee') === null, 'historique: aucun horodatage inventé sans ID daté');
+  const ads = [
+    { id: 'b1', title: 'Vélo Decathlon Riverside 500', prix: 240, description: 'VTT Riverside 500 taille L', city: 'Lyon', zipcode: '69001' },
+    { id: 'b2', title: 'Vélo Decathlon Riverside 500', prix: 230, description: 'VTT Riverside 500 taille M', city: 'Lyon', zipcode: '69001' },
+  ];
+  const first = svc.bootstrapFromJobs([{ id: jobId, ads }, { id: 'session-importee', ads: [ads[0]] }]);
+  assert(first.ok && first.jobs === 2 && first.ads === 3, 'historique: amorçage de 2 sessions / 3 annonces');
+  assert(first.importedWithoutDate === 1, 'historique: session sans date signalée (pas inventée)');
+  const counts1 = svc.stats().counts;
+  const second = svc.bootstrapFromJobs([{ id: jobId, ads }]);
+  const counts2 = svc.stats().counts;
+  assert(second.ok && counts2.ads === counts1.ads && counts2.observations === counts1.observations,
+    'historique: réimport idempotent (aucun doublon)');
+  svc.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+})();
+console.log('\n[32] OK');
 
 console.log(`\n=== RÉSULTAT : ${pass} réussis, ${fail} échoués ===`);
 process.exit(fail > 0 ? 1 : 0);

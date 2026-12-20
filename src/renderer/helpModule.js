@@ -15,8 +15,8 @@
 
 const FAQ_DATA = [
   {
-    q: 'À quoi sert Leboncoin Scraper Pro ?',
-    a: `<p>Leboncoin Scraper Pro est un logiciel de bureau (Windows / macOS / Linux) qui <strong>collecte automatiquement les annonces Leboncoin</strong> à partir d'une URL de recherche, puis les exporte.</p>
+    q: 'À quoi sert Vendra ?',
+    a: `<p>Vendra est un logiciel de bureau (Windows / macOS / Linux) qui <strong>collecte automatiquement les annonces Leboncoin</strong> à partir d'une URL de recherche, puis les exporte.</p>
         <p>Il permet de :</p>
         <ul>
           <li>récupérer des dizaines, voire des centaines d'annonces en quelques minutes ;</li>
@@ -47,7 +47,7 @@ const FAQ_DATA = [
         <ul>
           <li><strong>🟢 Moyen</strong> — 10 annonces en parallèle, délais courts. Bon compromis vitesse/stabilité.</li>
           <li><strong>🟠 Rapide</strong> — 15 annonces en parallèle, délais très courts. Pour les utilisateurs expérimentés.</li>
-          <li><strong>🔴 Ultra-rapide</strong> — 25 annonces en parallèle, délais maximaux. Risque de blocage (403) plus élevé.</li>
+          <li><strong>🔴 Ultra-rapide</strong> — 25 annonces en parallèle, délais minimaux. Risque de blocage (403) plus élevé.</li>
         </ul>
         <p>Les trois modes utilisent une <strong>queue dynamique avec workers persistants</strong> : dès qu'un worker termine une annonce, il prend immédiatement la suivante. Pas de temps mort entre les batchs.</p>
         <p>Une case <strong>« Ignorer les descriptions (Mode Ultra-Rapide) »</strong> dans le formulaire de recherche permet de sauter l'enrichissement des descriptions pour aller encore plus vite (titre + prix seulement).</p>`
@@ -76,16 +76,16 @@ const FAQ_DATA = [
   {
     q: `Le mode Rapide n'a pas récupéré les descriptions, est-ce normal ?`,
     a: `<p><strong>Oui</strong>. Le mode « Rapide » n'extrait volontairement que le titre et le prix (pas la description détaillée) si la case « Ignorer les descriptions » est cochée.</p>
-        <p>Pour les descriptions complètes, utilisez <strong>Équilibré</strong> ou <strong>Prudent</strong>, et décochez « Ignorer les descriptions ».</p>`
+        <p>Pour les descriptions complètes, décochez « Ignorer les descriptions » et relancez la collecte. En cas de blocage (403/429), les descriptions peuvent aussi manquer : consultez les logs et réessayez plus tard.</p>`
   },
   {
     q: 'J\'obtiens une erreur 403 / page blanche pendant le scraping, que faire ?',
     a: `<p>Une erreur <strong>403</strong> signifie que Leboncoin a temporairement bloqué la requête. Solutions :</p>
         <ul>
           <li>Attendez quelques minutes puis réessayez ;</li>
-          <li>Choisissez une vitesse plus lente (<strong>Prudent</strong>) ;</li>
+          <li>Réduisez la vitesse (<strong>Moyen</strong>) ;</li>
           <li>Augmentez le délai entre les pages (Paramètres → Délai entre les pages) ;</li>
-          <li>Utilisez un <strong>proxy rotatif</strong> ;</li>
+          <li>Vérifiez la configuration proxy si vous en utilisez une ;</li>
           <li>Ne scrapez pas trop de pages d'un coup.</li>
         </ul>`
   },
@@ -130,7 +130,7 @@ const HELP_SECTIONS = [
         <li><strong>Pages</strong> — combien de pages de résultats parcourir (attention : trop de pages = risque de blocage).</li>
         <li><strong>Limite</strong> — plafond d'annonces (vide = toutes).</li>
         <li><strong>Proxy</strong> — serveur HTTP/SOCKS5 pour masquer votre IP (optionnel, utile contre le blocage).</li>
-        <li><strong>Vitesse</strong> — voir la FAQ pour le détail (Rapide/Équilibré/Prudent), plus la case « Ignorer les descriptions » pour le mode ultra-rapide.</li>
+        <li><strong>Vitesse</strong> — Moyen / Rapide / Ultra-rapide (voir la FAQ), plus la case « Ignorer les descriptions » pour aller plus vite.</li>
       </ul>
       <p>Dans <strong>Paramètres ⚙️</strong> vous pouvez aussi régler : le thème, le délai entre les pages, le mode de capture (invisible / visible si CAPTCHA), le nettoyage automatique.</p>`
   },
@@ -148,28 +148,42 @@ const HELP_SECTIONS = [
   },
   {
     icon: '📊', title: '4. Comprendre les statistiques',
-    body: `<p>Onglet <strong>📊 Statistiques & Carte</strong> :</p>
+    body: `<p>Onglet <strong>📊 Statistiques</strong> :</p>
       <ul>
         <li><strong>8 cartes</strong> : Total, Prix Moyen, Prix Médian, Prix Min/Max, Livraison, Répartition remise, Professionnels, Particuliers.</li>
-        <li><strong>3 graphiques</strong> : Distribution des prix, Vendeurs (pro/particulier), Top 10 Villes.</li>
+        <li><strong>4 graphiques</strong> : Distribution des prix, Vendeurs (pro/particulier), Top 10 Villes, Modes de transaction.</li>
         <li>Le sélecteur en haut permet de choisir <strong>une session précise</strong> ou toutes combinées.</li>
       </ul>
       <div class="help-tip">💡 Le prix <strong>médian</strong> est souvent plus parlant que la moyenne (il ignore les prix extrêmes).</div>`
   },
   {
     icon: '🗺️', title: '5. Utiliser la carte',
-    body: `<p>La carte (Leaflet) affiche la <strong>répartition géographique</strong> des annonces en France.</p>
+    body: `<p>L'onglet <strong>Carte</strong> affiche la <strong>répartition géographique</strong> des annonces en France.</p>
       <ul>
+        <li>Choisissez une <strong>session</strong> ou toutes les sessions combinées.</li>
         <li>Cochez <strong>« Remise en main propre uniquement »</strong> pour ne voir que les annonces récupérables en personne (main_propre ou les_deux).</li>
-        <li>Les annonces sont <strong>dédupliquées par id</strong> (pas de doublons si plusieurs sessions).</li>
-        <li>Le géocodage (ville → coordonnées) utilise l'API gouvernementale, avec un cache et un timeout de 10 s.</li>
+        <li>Filtrez par <strong>prix minimum / maximum</strong>.</li>
+        <li>Les annonces sont <strong>dédupliquées par id</strong> et regroupées quand les marqueurs sont proches.</li>
+        <li>Le bouton <strong>Recentrer</strong> recadre la carte sur les points affichés.</li>
+        <li>Le géocodage (ville → coordonnées) utilise l'API gouvernementale, avec un cache borné et un timeout de 10 s.</li>
       </ul>
       <div class="help-warn">⚠️ Seules les annonces avec une ville détectée peuvent être positionnées.</div>`
   },
   {
-    icon: '⚠️', title: '6. Erreurs courantes et solutions',
+    icon: '📈', title: '6. Suivre l\'évolution des prix',
+    body: `<p>L'onglet <strong>Évolution des prix</strong> regroupe les annonces par produit identifié et suit leurs prix dans le temps.</p>
+      <ul>
+        <li><strong>Import</strong> — « Importer les sessions existantes » alimente l'historique depuis les jobs déjà présents, sans relancer de collecte.</li>
+        <li><strong>Produits</strong> — recherche, famille, période et granularité (jour/semaine/mois).</li>
+        <li><strong>Fiche produit</strong> — série de prix, médiane, annonces incluses et graphique.</li>
+        <li><strong>Rapprochements à vérifier</strong> — les correspondances incertaines ne sont jamais associées automatiquement ; confirmez, créez une identité provisoire ou déclarez l'annonce différente.</li>
+      </ul>
+      <div class="help-tip">💡 Le moteur est déterministe et local : aucune IA n'est utilisée pour deviner les produits.</div>`
+  },
+  {
+    icon: '⚠️', title: '7. Erreurs courantes et solutions',
     body: `<ul>
-        <li><strong>403 / page blanche</strong> — Leboncoin bloque. Ralentissez (Prudent), augmentez le délai, utilisez un proxy, attendez.</li>
+        <li><strong>403 / page blanche</strong> — Leboncoin bloque. Ralentissez (Moyen), augmentez le délai, vérifiez le proxy si vous en utilisez un, attendez.</li>
         <li><strong>CAPTCHA</strong> — le navigateur devient visible : résolvez-le à la main, le scraping reprend.</li>
         <li><strong>0 annonce récupérée</strong> — vérifiez l'URL (catégorie/prix/filtres) et votre connexion.</li>
         <li><strong>Carte vide</strong> — décochez le filtre main propre ou scrapez des annonces avec une ville.</li>
@@ -177,7 +191,7 @@ const HELP_SECTIONS = [
       </ul>`
   },
   {
-    icon: '💾', title: '7. Exporter et conserver',
+    icon: '💾', title: '8. Exporter et conserver',
     body: `<p>Chaque job est stocké dans le <strong>dossier de sortie</strong> (bouton « Dossier principal » dans l'onglet Historique).</p>
       <ul>
         <li><strong>JSON / TXT</strong> — formats lisibles pour réutilisation.</li>
@@ -186,7 +200,7 @@ const HELP_SECTIONS = [
       <p>L'onglet <strong>📁 Historique Jobs</strong> liste tous les scrapings passés, avec accès aux fichiers et suppression.</p>`
   },
   {
-    icon: '🛡️', title: '8. Données et responsabilités',
+    icon: '🛡️', title: '9. Données et responsabilités',
     body: `<p>Ce logiciel est un outil technique d'automatisation et d'analyse. Vous êtes responsable de l'utilisation que vous en faites.</p>
       <ul>
         <li>Vérifiez que votre utilisation est autorisée par le site concerné et respecte ses conditions d'utilisation.</li>

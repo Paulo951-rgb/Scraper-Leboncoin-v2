@@ -1,6 +1,16 @@
 // 🎨 THÈME — appliqué au chargement depuis localStorage (le sélecteur est dans la modale Paramètres)
-const savedTheme = localStorage.getItem('app-theme') || 'theme-dark';
-document.body.className = savedTheme;
+// Les thèmes de l'identité Vendra sont Sombre / Clair / Graphite. Un ancien
+// thème (issu d'une version antérieure) retombe sur Sombre pour éviter un
+// habillage sans variables CSS.
+const THEME_ALLOWED = ['theme-dark', 'theme-light', 'theme-graphite'];
+const savedThemeRaw = localStorage.getItem('app-theme') || 'theme-dark';
+const savedTheme = THEME_ALLOWED.includes(savedThemeRaw) ? savedThemeRaw : 'theme-dark';
+if (savedTheme !== savedThemeRaw) localStorage.setItem('app-theme', savedTheme);
+window.applyTheme(savedTheme);
+
+// Actions déléguées (data-action) : remplace les onclick/onchange inline générés
+// par innerHTML. Câblé une seule fois, avant toute interaction utilisateur.
+installDelegatedActions();
 
 // ⚠️ ÉCRAN D'INFORMATION LÉGALE (premier lancement)
 const legalNoticeModal = document.getElementById('legalNoticeModal');
@@ -70,12 +80,20 @@ document.querySelectorAll('[data-tab]').forEach((btn) => {
     if (btn.dataset.tab === 'tab-explorer') loadExplorerPage();
     if (btn.dataset.tab === 'tab-stats') {
       loadStatsPage();
-      // Force Leaflet à recalculer sa taille d'affichage après l'ouverture de l'onglet (anti-bug d'affichage)
+    }
+    if (btn.dataset.tab === 'tab-map') {
+      loadMapPage();
+      // Force Leaflet à recalculer sa taille après l'ouverture de l'onglet : sans
+      // cela la carte s'affiche grise/partiellement vide (conteneur caché au
+      // moment de l'initialisation).
       setTimeout(() => {
         if (typeof mapInstance !== 'undefined' && mapInstance) {
           mapInstance.invalidateSize();
         }
       }, 200);
+    }
+    if (btn.dataset.tab === 'tab-price-evolution') {
+      loadPriceEvolutionPage();
     }
   });
 });
@@ -97,6 +115,7 @@ document.addEventListener('keydown', (e) => {
     adDetailModal.classList.add('hidden');
     compareModal.classList.add('hidden');
     settingsModal.classList.add('hidden');
+    document.getElementById('presetModal')?.classList.add('hidden');
     // Modales d'aide (FAQ / Help / Feedback)
     document.getElementById('faqModal')?.classList.add('hidden');
     document.getElementById('helpModal')?.classList.add('hidden');
@@ -112,6 +131,8 @@ function refreshActiveDataTab() {
     if (activeId === 'tab-history') loadHistoryPage();
     else if (activeId === 'tab-explorer') loadExplorerPage();
     else if (activeId === 'tab-stats') loadStatsPage();
+    else if (activeId === 'tab-map') loadMapPage();
+    else if (activeId === 'tab-price-evolution') loadPriceEvolutionPage();
   } catch (err) {
     console.warn('[status] Rafraîchissement onglet actif échoué :', err.message);
   }

@@ -1,4 +1,4 @@
-# Plan de stabilisation — Leboncoin Scraper Pro
+# Plan de stabilisation — Vendra
 
 *Branche de travail : `audit/stabilization-2026`*
 

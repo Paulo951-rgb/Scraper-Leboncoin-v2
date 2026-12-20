@@ -1,6 +1,6 @@
 # Gestion des données — Transparence et minimisation
 
-Ce document détaille les catégories de données traitées par **Leboncoin Scraper Pro**, leur finalité, leur persistance et les options de contrôle dont dispose l'utilisateur.
+Ce document détaille les catégories de données traitées par **Vendra**, leur finalité, leur persistance et les options de contrôle dont dispose l'utilisateur.
 
 ## Principes
 
@@ -39,11 +39,11 @@ Ce champ est extrait défensivement à partir des attributs structurés de l'ann
 L'utilisateur choisit parmi **3 profils** au moment du scraping, dans l'onglet Scraper :
 
 ### Profil Défaut
-Récupération des champs essentiels pour un scraping rapide et léger (13 champs) :
-- `id`, `title`, `url`, `prix`, `ville`, `codePostal`, `deliveryType`, `datePublication`, `dateScraping`, `vendeurNom`, `vendeurType`, `photosCount`, `description`.
+Récupération des champs essentiels pour un scraping rapide et léger (14 champs) :
+- `id`, `title`, `url`, `prix`, `ville`, `codePostal`, `deliveryType`, `datePublication`, `dateScraping`, `vendeurNom`, `vendeurType`, `photosCount`, `photosUrls`, `description`.
 
 ### Profil Maximum
-Récupération de toutes les données disponibles techniquement (~23 champs). Ce profil garantit une sauvegarde complète et intacte de chaque session.
+Récupération de toutes les données disponibles techniquement (22 champs). Ce profil garantit une sauvegarde complète et intacte de chaque session.
 
 ### Profil Personnalisé
 L'utilisateur sélectionne uniquement les champs qu'il souhaite conserver, organisés par catégorie :

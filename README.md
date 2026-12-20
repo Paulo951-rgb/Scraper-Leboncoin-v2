@@ -1,8 +1,8 @@
-# 🛒 Leboncoin Scraper Pro
+# 🛒 Vendra
 
 Application de bureau **Electron** pour scraper, explorer et analyser des annonces [Leboncoin.fr](https://www.leboncoin.fr) : capture automatisée des résultats de recherche, extraction structurée des annonces, enrichissement des descriptions, statistiques et carte géographique.
 
-> **Leboncoin Scraper Pro** est un outil d'automatisation et de structuration de données destiné à faciliter le traitement de données auxquelles l'utilisateur est autorisé à accéder et à traiter. L'utilisateur reste responsable du respect des conditions d'utilisation, des droits applicables et de la réglementation concernant les données collectées. Ce logiciel ne fournit aucune autorisation d'accès ou de réutilisation des données de sites tiers.
+> **Vendra** est un outil d'automatisation et de structuration de données destiné à faciliter le traitement de données auxquelles l'utilisateur est autorisé à accéder et à traiter. L'utilisateur reste responsable du respect des conditions d'utilisation, des droits applicables et de la réglementation concernant les données collectées. Ce logiciel ne fournit aucune autorisation d'accès ou de réutilisation des données de sites tiers.
 
 ---
 
@@ -25,7 +25,7 @@ Application de bureau **Electron** pour scraper, explorer et analyser des annonc
 
 ## 🎯 Présentation
 
-**Leboncoin Scraper Pro** est une application desktop construite avec **Electron** (code multiplateforme) qui :
+**Vendra** est une application desktop construite avec **Electron** (code multiplateforme) qui :
 
 1. **Capture** les résultats d'une recherche Leboncoin (Chromium piloté par Playwright).
 2. **Extrait** les annonces à partir du trafic réseau capturé (fichier `.har`).
@@ -73,11 +73,12 @@ L'utilisateur choisit parmi **3 profils de données** au moment du scraping :
 ### Export & visualisation
 - 📄 Export **JSON** (avec checksum SHA-256) et **TXT** lisible.
 - 🔍 **Explorateur d'annonces** — filtres (mot-clé, prix, type de remise, type vendeur, note, likes, catégorie, ville), tri, vue tableau/grille, fiche détaillée (photos, description, vendeur, dates).
-- 📊 **Statistiques** — cartes colorées (Total, Prix Moyen/Min/Max, Livraison, Main Propre, Pro/Particulier) + 4 graphiques (Distribution des prix, Vendeurs, Top 10 Villes, Modes de Transaction) + carte Leaflet.
-- 🗺️ **Carte interactive** (Leaflet) — répartition géographique avec filtre « remise main propre », géocodage via API Gouv France (cache + timeout 10s). Déduplication des annonces par id.
-- 📁 **Historique** complet des jobs avec suppression.
+- 📊 **Statistiques** — cartes colorées (Total, Prix Moyen/Min/Max, Livraison, Main Propre, Pro/Particulier) + 4 graphiques (Distribution des prix, Vendeurs, Top 10 Villes, Modes de Transaction).
+- 🗺️ **Carte interactive** (Leaflet, page dédiée) — sélection de session, filtres prix et « remise main propre », regroupement des marqueurs, recentrage, géocodage via API Gouv France (cache + timeout 10s).
+- 📈 **Évolution des prix** — rapprochement des annonces entre sessions, produits identifiés, rapprochements à vérifier, médianes et séries temporelles.
+- 📁 **Historique** complet des jobs avec suppression et ouverture du dossier de session.
 - 🖥️ **Widget flottant** always-on-top (progression temps réel).
-- 🎨 **13 thèmes visuels**.
+- 🎨 **3 thèmes visuels** : Sombre, Clair, Graphite.
 - 📶 **Mode hors-ligne** — badge de connectivité, scraping désactivé mais historique consultable.
 - 📜 **Logs rotatifs** (un fichier par jour, rétention configurable) + console en direct avec mode normal/debug, auto-scroll, copie, vidage, compteur.
 - ❓ **Système d'aide intégré** — FAQ (accordéon), guide d'utilisation pas à pas et formulaire de feedback, accessibles depuis l'en-tête.
@@ -92,7 +93,7 @@ Aucune connaissance technique requise. Vous n'avez **pas besoin de Node.js, npm 
 ### Windows
 1. Téléchargez le fichier `.exe` d'installation (ou la version portable) depuis la page de téléchargement.
 2. Double-cliquez sur le `.exe` et suivez l'assistant d'installation (choix du dossier, raccourci bureau/menu démarrer).
-3. Lancez **Leboncoin Scraper Pro** depuis le raccourci créé.
+3. Lancez l'application depuis le raccourci créé : la fenêtre et l'interface s'appellent **Vendra** (le nom technique de l'installeur reste `Leboncoin Scraper Pro` pour préserver les mises à jour).
 4. Au premier lancement, un écran d'information légal s'affiche : lisez-le et acceptez-le.
 5. Le navigateur Chromium est **intégré à l'installeur** (aucun téléchargement au premier lancement). L'application vérifie sa présence et affiche un bandeau si le fichier est absent (installation incomplète).
 
@@ -113,7 +114,7 @@ Get-FileHash ".\Leboncoin Scraper Pro Setup 1.0.0.exe" -Algorithm SHA256
 Comparez la valeur obtenue avec celle publiée dans les notes de version.
 
 ### Emplacement des données
-- **Version installée** : `Documents/Leboncoin Scraper Pro/`
+- **Version installée** : `Documents/Vendra/`
 - **Version portable / dev** : dossier `output/` à côté de l'exécutable.
 
 ---
@@ -175,14 +176,16 @@ npm start
 | Onglet | Description |
 |---|---|
 | 🚀 **Scraper** | Configuration du scraping (URL, pages, profil, vitesse, options) + presets 1-clic + progression temps réel. |
-| 📜 **Logs** | Console de logs en direct (info/warn/error/debug) avec mode normal/debug, auto-scroll, copie, vidage, compteur. |
-| 📁 **Historique** | Liste des scrapings passés + accès aux fichiers (JSON/TXT) + suppression. |
-| 🔍 **Explorateur** | Filtres (mot-clé, prix, type de remise, type vendeur, note, likes, catégorie, ville), tri, vue tableau/grille, fiche détaillée. |
-| 📊 **Statistiques** | Cartes colorées + 4 graphiques + carte Leaflet. |
+| 📜 **Logs** | Console de logs en direct (info/warn/error/debug) avec mode normal/debug, auto-scroll, copie, export `.log`, vidage, compteur. |
+| 📁 **Historique** | Liste des scrapings passés, statut/durée, accès aux fichiers (JSON/TXT), ouverture du dossier de session et suppression. |
+| 🔍 **Explorateur** | Filtres (mot-clé, prix, type de remise, type vendeur, note, likes, catégorie, ville), tri, vue tableau/grille paginée (500/page), galerie photos et fiche détaillée avec historique inter-sessions. |
+| 📊 **Statistiques** | Cartes colorées + graphiques de répartition et de prix. |
+| 🗺️ **Carte** | Page dédiée Leaflet : session, filtres prix/main propre, regroupement des marqueurs, recentrage, géocodage API Gouv. |
+| 📈 **Évolution des prix** | Produits identifiés, rapprochements à vérifier, médianes, séries temporelles et corrections manuelles. |
 
 ### Paramètres
 
-- **Thème** : 13 thèmes (aperçu temps réel).
+- **Thème** : 3 thèmes — Sombre, Clair, Graphite (aperçu temps réel).
 - **Vitesse de scraping** : Moyen / Rapide / Ultra-rapide.
 - **Délai entre les pages** (ms, défaut 1000).
 - **Mode de capture** : invisible (headless) ou visible (sauf CAPTCHA qui bascule toujours en visible).
@@ -264,6 +267,11 @@ leboncoin-scraper-app/
     │   │   │   └── adStats.js            # Statistiques de prix brutes
     │   │   ├── jobs/
     │   │   │   └── jobHistory.js         # Listing/lecture/suppression jobs (checksum)
+    │   │   ├── history/                  # Évolution des prix (identité produit, stats, persistance)
+    │   │   │   ├── priceHistoryService.js
+    │   │   │   ├── priceHistoryEngine.js
+    │   │   │   ├── priceHistoryDb.js
+    │   │   │   └── …
     │   │   └── maintenance/
     │   │       └── storageCleaner.js     # Nettoyage .har + jobs (âge = timestamp dossier)
     │   ├── infrastructure/
@@ -285,10 +293,12 @@ leboncoin-scraper-app/
         ├── scraperModule.js             # Onglet Scraper (config, presets, profils)
         ├── logsModule.js                # Onglet Logs (console temps réel)
         ├── historyModule.js            # Onglet Historique (jobs)
-        ├── explorerModule.js           # Onglet Explorateur (table, filtres, modal)
-        ├── statsModule.js              # Onglet Stats (graphiques, carte)
+        ├── explorerModule.js           # Onglet Explorateur (table, filtres, pagination, galerie)
+        ├── statsModule.js              # Onglet Stats (graphiques)
+        ├── mapModule.js                # Onglet Carte (Leaflet, filtres, clustering)
+        ├── priceEvolutionModule.js     # Onglet Évolution des prix (produits, séries)
         ├── helpModule.js                # Module d'aide (FAQ + guide + feedback)
-        ├── styles.css                    # Habillage + 13 thèmes + stat-cards
+        ├── styles.css                    # Habillage + 3 thèmes + stat-cards
         └── vendor/                       # Bibliothèques locales (Leaflet, Chart.js) — hors CDN
 ```
 
@@ -341,8 +351,8 @@ Remplace les anciens champs `livraison` / `mainPropre` par une seule valeur cano
 
 | Profil | Description | Champs |
 |---|---|---|
-| **Défaut** | Scraping rapide et léger | 13 champs essentiels (id, title, url, prix, ville, codePostal, deliveryType, datePublication, dateScraping, vendeurNom, vendeurType, photosCount, description) |
-| **Maximum** | Toutes les données disponibles | Tous les champs exportables (~23 champs) |
+| **Défaut** | Scraping rapide et léger | 14 champs essentiels (id, title, url, prix, ville, codePostal, deliveryType, datePublication, dateScraping, vendeurNom, vendeurType, photosCount, photosUrls, description) |
+| **Maximum** | Toutes les données disponibles | Tous les champs exportables (22 champs) |
 | **Personnalisé** | Choix de l'utilisateur | Sélection granulaire par catégorie |
 
 ---
@@ -363,7 +373,7 @@ npm run dist
 ```
 
 Produit dans `dist/` :
-- `Leboncoin Scraper Pro Setup x.x.x.exe` — installeur NSIS (choix du dossier, raccourcis).
+- `Leboncoin Scraper Pro Setup x.x.x.exe` — installeur NSIS (choix du dossier, raccourcis). Le nom du fichier reste hérité pour ne pas casser les mises à jour ; l'application installée s'affiche sous le nom **Vendra**.
 - `Leboncoin-Scraper-Pro-Portable-x.x.x.exe` — version portable autonome.
 
 ### Configuration electron-builder

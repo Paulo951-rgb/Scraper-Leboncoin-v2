@@ -1,4 +1,4 @@
-# AGENTS.md — Leboncoin Scraper Pro
+# AGENTS.md — Vendra
 
 Repository knowledge for AI agents working on this codebase.
 
@@ -38,8 +38,8 @@ Les deux booléens internes (`livraison`, `mainPropre`) sont toujours extraits s
 
 | Profil | ID | Description | Champs |
 |---|---|---|---|
-| **Défaut** | `default` | Scraping rapide et léger | 13 champs essentiels (DEFAULT_PROFILE_FIELDS) |
-| **Maximum** | `maximum` | Toutes les données disponibles | ALL_FIELD_KEYS (~23 champs) |
+| **Défaut** | `default` | Scraping rapide et léger | 14 champs essentiels (DEFAULT_PROFILE_FIELDS, dont `photosUrls` pour la galerie) |
+| **Maximum** | `maximum` | Toutes les données disponibles | ALL_FIELD_KEYS (22 champs) |
 | **Personnalisé** | `custom` | Choix de l'utilisateur | Stocké en localStorage côté renderer, transmis au main process |
 
 `getProfileFields(profileId, customFields)` renvoie la liste des clés à conserver. En mode Personnalisé, les clés sont filtrées contre `ALL_FIELD_KEYS` (validation côté main process).
@@ -98,6 +98,7 @@ services/scraping/           harCapturer (Playwright) + pipelineRunner (fork) + 
 services/exporting/          exportFields.js (champs exportables + filtrage + TXT lisible)
                              dataProfiles.js (3 profils : Défaut/Maximum/Personnalisé)
 services/analysis/adStats.js statistiques de prix brutes (sans scoring)
+services/history/            évolution des prix (normalisation, identité produit, persistance JSON/SQLite)
 services/jobs/jobHistory.js  listing/lecture/suppression jobs, buildAdHistory
 services/maintenance/storageCleaner
 infrastructure/              fileManager (ouverture fichiers/dossiers)
@@ -114,10 +115,12 @@ utils.js                     escapeHtml, escapePath, formatage
 scraperModule.js             onglet Scraper (URL, pages, profil, vitesse, presets)
 logsModule.js                onglet Logs (console temps réel, filtrage)
 historyModule.js            onglet Historique (jobs, ouverture, suppression)
-explorerModule.js           onglet Explorateur (table, grille, filtres, tri, fiche)
-statsModule.js              onglet Stats (cartes, graphiques, carte Leaflet)
+explorerModule.js           onglet Explorateur (table, grille, filtres, tri, pagination, galerie, fiche)
+statsModule.js              onglet Stats (cartes, graphiques)
+mapModule.js                onglet Carte (Leaflet, filtres, clustering, géocodage API Gouv)
+priceEvolutionModule.js     onglet Évolution des prix (produits, séries, corrections)
 helpModule.js               module d'aide (FAQ, guide, feedback)
-styles.css                   habillage + 13 thèmes + stat-cards
+styles.css                   habillage + 3 thèmes (Sombre/Clair/Graphite) + stat-cards
 ```
 
 > **Note** : l'ancien répertoire `services/ai/` (adAnalyzer, marketValueAnalyzer, promptGenerator, promptTemplates, aiCache, ollamaHealth, providers/, search/) a été **entièrement supprimé**. L'ancien module `aiStudioModule.js` (renderer) a été supprimé. L'ancien `excelExporter.js` (infrastructure) a été supprimé.
@@ -142,7 +145,10 @@ styles.css                   habillage + 13 thèmes + stat-cards
 
 ## Tests
 - `node test/regression.test.js` → suite de non-régression (syntaxe + stubs Electron).
-  Sections : logique métier, rendu, sécurité, `[27]` carte (logique pure), `[28]` distribution/packaging.
+  Sections : logique métier, rendu, sécurité, `[27]` carte (logique pure),
+  `[28]` distribution/packaging, `[29]` identité Vendra, `[30]` migration du
+  dossier de données, `[31]` repli JSON de l'historique, `[32]` amorçage depuis
+  les sessions existantes.
 - Le test stub `electron` : BrowserWindow a `webContents.send` mais PAS `isDestroyed`.
 - Avant tout commit : `node --check` sur les fichiers modifiés + lancer la suite.
 
@@ -152,9 +158,10 @@ styles.css                   habillage + 13 thèmes + stat-cards
 - `file:openFolder/openFile` validés contre BASE_OUT_DIR (anti path-traversal)
 - Clés API via `safeStorage` (secretStore.js), pas en clair
 - **XSS attribut HTML** : `escapePath()` échappe `"` → `&quot;` et `&` → `&amp;`
-  en plus de `\` et `'`. Les données scrapées (URLs, images, a.id) injectées dans
-  des attributs HTML (`src=`, `onclick=`) sont échappées via `escapeHtml()` (src)
-  ou `escapePath()` (onclick double-contexte HTML+JS).
+  en plus de `\` et `'`. Les interactions générées par `innerHTML` passent par
+  `data-action` + listener délégué (pas de script inline) ; les données scrapées
+  (URLs, images, a.id) restent échappées via `escapeHtml()` (`src=`) ou
+  `escapePath()` (attributs à double contexte HTML/JS).
 - **Hardening webview** : handler `will-attach-webview` sur `web-contents-created`
   — verrouille `nodeIntegration:false`, `contextIsolation:true`, `sandbox:true`,
   supprime tout preload injecté, isole la session.
